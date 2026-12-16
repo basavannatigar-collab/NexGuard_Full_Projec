@@ -1,0 +1,6 @@
+Backend/
+*.bat
+*.ps1
+.vscode/
+*.db
+*.db-*

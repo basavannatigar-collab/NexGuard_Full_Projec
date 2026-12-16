@@ -1,0 +1,8 @@
+flask>=3.0
+yara-python
+androguard
+waitress
+opencv-python-headless
+pillow
+qrcode
+oletools>=0.60.2

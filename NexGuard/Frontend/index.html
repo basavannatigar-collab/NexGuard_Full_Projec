@@ -1,0 +1,1079 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080e1b">
+  <meta name="description" content="NexGuard is an academic prototype for file, URL and APK security analysis.">
+  <script>window.__NEXGUARD_PAGE_START__ = performance.now();</script>
+  <title>NexGuard — Security Analysis Workspace</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="fx.css">
+  <script src="config.js"></script>
+  <script src="fx.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+
+<body>
+  <div class="ambient" aria-hidden="true"><i></i><i></i><i></i></div>
+  <a class="skip-link" href="#mainContent">Skip to content</a>
+  <div class="preloader" id="preloader" aria-hidden="true">
+    <div class="loader-orbit"><span class="loader-shield">N</span><i></i><i></i><i></i></div>
+    <div class="loader-title">NEXGUARD</div>
+    <div class="loader-track"><span></span></div>
+    <p>INITIALIZING WORKSPACE</p>
+  </div>
+
+  <header class="topbar">
+    <button class="icon-button menu-button" id="menuButton" aria-label="Open navigation"
+      aria-expanded="false">☰</button>
+    <button class="brand" data-route="home" aria-label="NexGuard home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 44 48" fill="none">
+          <path d="M22 2 40 9v13c0 11-8 19-18 24C12 41 4 33 4 22V9L22 2Z" stroke="currentColor" stroke-width="2.5" />
+          <path d="m13 24 6 6 13-14" stroke="currentColor" stroke-width="3" stroke-linecap="round"
+            stroke-linejoin="round" />
+        </svg>
+      </span>
+      <span class="brand-copy">NEX<span>GUARD</span><small>SECURITY ANALYSIS WORKSPACE</small></span>
+    </button>
+
+    <nav class="nav" id="nav" aria-label="Main navigation">
+      <button class="nav-link active" data-route="home">Overview</button>
+      <button class="nav-link" data-route="file">File Scanner</button>
+      <button class="nav-link" data-route="url">URL Scanner</button>
+      <button class="nav-link" data-route="qr">QR Scanner</button>
+      <button class="nav-link" data-route="apk">APK Analyzer</button>
+      <button class="nav-link" data-route="history">History</button>
+      <button class="nav-link" data-route="feedback">Feedback</button>
+      <button class="nav-link" data-route="account">Account</button>
+    </nav>
+
+    <div class="top-actions">
+      <div class="account-actions" id="accountActions"><button class="support-top" id="accountNavButton"
+          data-route="account">Login</button><button class="text-link" id="logoutButton" type="button"
+          hidden>Logout</button></div>
+      <button class="icon-button theme-button" id="themeButton" aria-label="Switch color theme"
+        title="Switch dark/light theme">☼</button>
+      <button class="support-top" data-route="support"><span aria-hidden="true">?</span> <span>Support &
+          report</span></button>
+    </div>
+  </header>
+
+  <main id="mainContent">
+    <!-- OVERVIEW: only this page uses the 4K home video on desktop. -->
+    <section class="page page-home active" id="page-home" data-page="home" aria-labelledby="homeTitle">
+      <div class="home-hero">
+
+        <div class="hero-veil"></div>
+        <div class="hero-grid"></div>
+        <div class="hero-visual" aria-hidden="true">
+        </div>
+        <canvas class="hero-canvas" id="heroCanvas" aria-hidden="true"></canvas>
+        <div class="home-hero-content">
+          <p class="eyebrow"><span class="live-dot"></span> STATIC ANALYSIS • SECURITY WORKSPACE</p>
+          <h1 id="homeTitle">Look closer.<br><span>Stay one step safer.</span></h1>
+          <p class="hero-copy">Review suspicious files, links and Android packages before trusting them. Clear
+            explanations, no confusing security jargon.</p>
+          <div class="button-row">
+            <button class="btn btn-primary" data-route="file">Start file analysis <span
+                aria-hidden="true">→</span></button>
+            <button class="btn btn-ghost" data-route="url">Check a URL</button>
+          </div>
+          <div class="hero-assurances"><span>Files are checked, never run</span><span>APKs are never
+              installed</span><span>Results in simple words</span></div>
+        </div>
+        <div class="hero-side-label"><span class="vertical-line"></span><span>VERIFY BEFORE YOU TRUST</span></div>
+
+      </div>
+
+      <div class="home-content container">
+        <div class="section-title reveal">
+          <div>
+            <p class="eyebrow">CHOOSE YOUR WORKFLOW</p>
+            <h2>What would you like to inspect?</h2>
+            <p class="section-subtitle">Scans use the configured NexGuard backend. The local setup runs at
+              <code>http://127.0.0.1:8000</code>; a static Vercel deployment needs a separate working API.
+            </p>
+            <div class="prototype-note" id="deploymentCapabilityBanner" hidden></div>
+          </div>
+
+        </div>
+        <div class="tool-grid">
+          <article class="tool-card reveal card-file">
+            <div class="tool-card-top"><span class="tool-icon"><svg class="ui-icon" viewBox="0 0 24 24"
+                  aria-hidden="true">
+                  <path d="M6 3h8l4 4v14H6z" />
+                  <path d="M14 3v5h5M9 13h6M9 17h6" />
+                </svg></span></div>
+            <p class="tool-label">DOCUMENTS & EXECUTABLES</p>
+            <h3>File Scanner</h3>
+            <p>Review file type, SHA-256, ClamAV and YARA results when those checks are available.</p>
+            <button class="text-link" data-route="file">Open file scanner <span><svg class="ui-icon ui-icon-small"
+                  viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 17 17 7M8 7h9v9" />
+                </svg></span></button>
+          </article>
+          <article class="tool-card reveal card-url">
+            <div class="tool-card-top"><span class="tool-icon"><svg class="ui-icon ui-icon-small" viewBox="0 0 24 24"
+                  aria-hidden="true">
+                  <path d="M7 17 17 7M8 7h9v9" />
+                </svg></span></div>
+            <p class="tool-label">LINKS & REPUTATION</p>
+            <h3>URL Scanner</h3>
+            <p>Review URL structure, lookalikes and configured threat-feed reputation without opening the site.</p>
+            <button class="text-link" data-route="url">Open URL scanner <span><svg class="ui-icon ui-icon-small"
+                  viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 17 17 7M8 7h9v9" />
+                </svg></span></button>
+          </article>
+          <article class="tool-card reveal card-qr">
+            <div class="tool-card-top"><span class="tool-icon"><svg class="ui-icon" viewBox="0 0 24 24"
+                  aria-hidden="true">
+                  <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h3v3h-3zM18 18h2v2h-2z" />
+                </svg></span></div>
+            <p class="tool-label">QR CODE & LINK CHECK</p>
+            <h3>QR Scanner</h3>
+            <p>Decode QR images or camera captures safely and run extracted URLs through the URL pipeline.</p>
+            <button class="text-link" data-route="qr">Open QR scanner <span><svg class="ui-icon ui-icon-small"
+                  viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 17 17 7M8 7h9v9" />
+                </svg></span></button>
+          </article>
+          <article class="tool-card reveal card-apk">
+            <div class="tool-card-top"><span class="tool-icon"><svg class="ui-icon" viewBox="0 0 24 24"
+                  aria-hidden="true">
+                  <path d="M7 3h10l4 4v10l-4 4H7l-4-4V7z" />
+                  <path d="M9 8h6v8H9z" />
+                </svg></span></div>
+            <p class="tool-label">STATIC PACKAGE REVIEW</p>
+            <h3>APK Analyzer</h3>
+            <p>Inspect Android package metadata and requested permissions without installing or running it.</p>
+            <button class="text-link" data-route="apk">Open APK analyzer <span><svg class="ui-icon ui-icon-small"
+                  viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 17 17 7M8 7h9v9" />
+                </svg></span></button>
+          </article>
+        </div>
+
+        <section class="fx-scroll" id="fxScroll" aria-label="How NexGuard works">
+          <div class="fx-scroll-in">
+            <div class="fx-sec">
+              <p class="eyebrow">UNDER THE HOOD</p>
+              <h2>How NexGuard checks things</h2>
+            </div>
+            <div class="fx-car" id="fxCar" tabindex="0" aria-label="How NexGuard works, 5 steps">
+              <article class="fx-card">
+                <div class="fx-top"><span>01 / 05</span><span>NEXGUARD</span></div>
+                <div class="fx-ic" aria-hidden="true">↑</div>
+                <h3>Submit safely</h3>
+                <p>Drop a file, link or APK. Nothing you submit is ever opened or run.</p><span
+                  class="fx-tag">INPUT</span>
+              </article>
+              <article class="fx-card">
+                <div class="fx-top"><span>02 / 05</span><span>NEXGUARD</span></div>
+                <div class="fx-ic" aria-hidden="true">#</div>
+                <h3>Fingerprint (SHA-256)</h3>
+                <p>A unique fingerprint is made, so a repeated file is recognised instantly and not scanned twice.</p>
+                <span class="fx-tag">HASHING</span>
+              </article>
+              <article class="fx-card">
+                <div class="fx-top"><span>03 / 05</span><span>NEXGUARD</span></div>
+                <div class="fx-ic" aria-hidden="true">◈</div>
+                <h3>Known-malware signatures</h3>
+                <p>The ClamAV engine compares the file with a large database of known threats.</p><span
+                  class="fx-tag">CLAMAV</span>
+              </article>
+              <article class="fx-card">
+                <div class="fx-top"><span>04 / 05</span><span>NEXGUARD</span></div>
+                <div class="fx-ic" aria-hidden="true">≋</div>
+                <h3>Pattern rules</h3>
+                <p>Custom YARA rules look for suspicious text and behaviour patterns.</p><span
+                  class="fx-tag">YARA</span>
+              </article>
+              <article class="fx-card">
+                <div class="fx-top"><span>05 / 05</span><span>NEXGUARD</span></div>
+                <div class="fx-ic" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="8.5" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg></div>
+                <h3>A simple verdict</h3>
+                <p>Findings become a LOW to CRITICAL risk level with plain-language advice.</p><span class="fx-tag">RISK
+                  ENGINE</span>
+              </article>
+            </div>
+            <div class="fx-ctl"><button class="fx-btn" id="fxPrev" type="button" aria-label="Previous">‹</button>
+              <div class="fx-dots"><button class="fx-dot" type="button" aria-label="Go to step 1"></button><button
+                  class="fx-dot" type="button" aria-label="Go to step 2"></button><button class="fx-dot" type="button"
+                  aria-label="Go to step 3"></button><button class="fx-dot" type="button"
+                  aria-label="Go to step 4"></button><button class="fx-dot" type="button"
+                  aria-label="Go to step 5"></button></div><button class="fx-btn" id="fxNext" type="button"
+                aria-label="Next">›</button><span id="fxCnt">1 of 5</span>
+            </div>
+            <p class="fx-hint">Scroll to advance · tap, drag or use arrows</p>
+          </div>
+        </section>
+        <section class="fx-wire" id="fxWire">
+          <div class="fx-sec">
+            <p class="eyebrow">THE PIPELINE</p>
+            <h2>From upload to verdict</h2>
+          </div>
+          <div class="fx-wire-l"><i class="fx-wire-f"></i>
+            <article class="fx-step"><span class="fx-pin"></span>
+              <div class="fx-sc">
+                <h3>Receive</h3>
+                <p>File type, size and link format are checked first. Nothing is ever executed.</p>
+              </div>
+            </article>
+            <article class="fx-step"><span class="fx-pin"></span>
+              <div class="fx-sc">
+                <h3>Fingerprint</h3>
+                <p>A SHA-256 hash is made, so a repeated item returns its saved result instantly.</p>
+              </div>
+            </article>
+            <article class="fx-step"><span class="fx-pin"></span>
+              <div class="fx-sc">
+                <h3>ClamAV</h3>
+                <p>The file is compared with a large database of known-malware signatures.</p>
+              </div>
+            </article>
+            <article class="fx-step"><span class="fx-pin"></span>
+              <div class="fx-sc">
+                <h3>YARA + threat lists</h3>
+                <p>Pattern rules and phishing or malware link lists add more evidence.</p>
+              </div>
+            </article>
+            <article class="fx-step"><span class="fx-pin"></span>
+              <div class="fx-sc">
+                <h3>Verdict</h3>
+                <p>Findings become a LOW to CRITICAL risk level with simple advice.</p>
+              </div>
+            </article>
+          </div>
+        </section>
+
+
+        <div class="split-heading reveal">
+          <div>
+            <p class="eyebrow">RECENT ACTIVITY</p>
+            <h2>Recent scans</h2>
+          </div><button class="text-link" data-route="history">View full history <svg class="ui-icon ui-icon-small"
+              viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 17 17 7M8 7h9v9" />
+            </svg></button>
+        </div>
+        <div class="table-shell reveal">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>ITEM</th>
+                  <th>TYPE</th>
+                  <th>STATE</th>
+                  <th>TIME</th>
+                </tr>
+              </thead>
+              <tbody id="recentTable">
+                <tr>
+                  <td colspan="4" class="empty-state">No activity yet. Start with a file or URL.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="prototype-note"><span class="note-mark">i</span>
+          <p><strong>Academic prototype:</strong> Open NexGuard at <code>http://127.0.0.1:8000</code> (via
+            <code>start_nexguard.bat</code>) so scans run against the Flask backend. No scan can prove a file or link is
+            100% safe.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- FILE PAGE -->
+    <section class="page page-file" id="page-file" data-page="file" aria-labelledby="fileTitle" hidden>
+      <div class="page-banner banner-file">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">FILE INSPECTION</p>
+          <h1 id="fileTitle">File Scanner</h1>
+          <p>Inspect the file details first. Actual malware analysis requires the connected backend.</p>
+        </div><span class="banner-symbol" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"
+            aria-hidden="true">
+            <path d="M6 3h8l4 4v14H6z" />
+            <path d="M14 3v5h5M9 13h6M9 17h6" />
+          </svg></span>
+      </div>
+      <div class="container subpage-content">
+        <div class="workspace-grid">
+          <section class="panel primary-panel reveal" aria-labelledby="uploadHeading">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">SUBMIT A FILE</p>
+                <h2 id="uploadHeading">Choose a file to inspect</h2>
+              </div>
+            </div>
+            <p class="muted-copy">The selected file is uploaded to the configured NexGuard backend for static checks and
+              deleted from its temporary upload folder after scanning. Do not submit private files to an untrusted
+              deployment.</p>
+            <label class="drop-zone" id="fileDropZone" for="fileInput">
+              <input id="fileInput" class="visually-hidden" type="file"
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.rtf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.zip,.7z,.rar,.iso,.jar,.bat,.cmd,.scr,.vbs,.ps1,.docm,.xlsm,.pptm,.tar,.gz,.apk,.exe,.msi,.dll,.mp3,.mp4,.html,.js,.py,.json,.xml">
+              <span class="upload-symbol" aria-hidden="true">↑</span><strong>Choose a file or drag it here</strong><span
+                class="drop-help">PDF, DOCX, XLSX, JPG, PNG, ZIP, EXE, APK and more</span><span
+                class="drop-limit">Maximum file size: <strong>700 MB</strong></span>
+            </label>
+            <div class="file-summary" id="fileSummary" hidden>
+              <div class="file-type-icon" id="fileIcon">FILE</div>
+              <div class="file-summary-main"><strong id="selectedName">No file selected</strong><span
+                  id="selectedDetails">—</span></div><button class="quiet-button" id="removeFile"
+                type="button">Remove</button>
+            </div>
+            <div class="metadata-grid">
+              <div class="metadata-item"><span>Detected extension</span><strong id="fileExtension">Not selected</strong>
+              </div>
+              <div class="metadata-item"><span>Selected size</span><strong id="fileSize">—</strong></div>
+              <div class="metadata-item"><span>Upload limit</span><strong>700 MB</strong></div>
+              <div class="metadata-item"><span>Execution</span><strong class="safe-value">Never</strong></div>
+            </div>
+            <button class="btn btn-primary btn-wide" id="scanFileButton" type="button">Check this file <span
+                aria-hidden="true">→</span></button>
+            <p class="fine-print">The local backend runs static checks and deletes the temporary upload when scanning
+              finishes. The 700 MB limit applies only to this local setup; hosting providers may enforce much smaller
+              request limits.</p>
+          </section>
+          <aside class="panel side-panel reveal" aria-labelledby="reportPreviewTitle">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">REPORT PREVIEW</p>
+                <h2 id="reportPreviewTitle">What the result will show</h2>
+              </div><span class="report-icon"><svg class="ui-icon ui-icon-small" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 17 17 7M8 7h9v9" />
+                </svg></span>
+            </div>
+            <p class="muted-copy">Reports show the checks that ran, evidence found, risk explanation, and any
+              unavailable checks:</p>
+            <div class="report-list">
+              <div class="report-row">
+                <div><strong>Verdict & risk level</strong>
+                  <p>Threat detected, no known detection, scan failed or inconclusive.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>What was detected?</strong>
+                  <p>Malware family or signature only when the engine provides evidence.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>Why it matters</strong>
+                  <p>Explain suspicious behaviour and possible harm in everyday words.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>What to do next</strong>
+                  <p>Clear actions based on the finding, plus scanner name and file hash.</p>
+                </div>
+              </div>
+            </div>
+            <div class="safe-callout"><strong>Important</strong>
+              <p>“No detection found” does not prove that a file is safe.</p>
+            </div>
+          </aside>
+        </div>
+        <section class="result-panel reveal" id="fileResult" aria-live="polite" hidden></section>
+        <div class="below-help"><span>Need help understanding a report?</span><button class="text-link"
+            data-route="support">Contact support <svg class="ui-icon ui-icon-small" viewBox="0 0 24 24"
+              aria-hidden="true">
+              <path d="M7 17 17 7M8 7h9v9" />
+            </svg></button></div>
+      </div>
+    </section>
+
+    <!-- URL PAGE -->
+    <section class="page page-url" id="page-url" data-page="url" aria-labelledby="urlTitle" hidden>
+      <div class="page-banner banner-url">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">WEB SAFETY</p>
+          <h1 id="urlTitle">URL Scanner</h1>
+          <p>Prepare a suspicious web address for validation and reputation analysis.</p>
+        </div><span class="banner-symbol" aria-hidden="true"><svg class="ui-icon ui-icon-small" viewBox="0 0 24 24"
+            aria-hidden="true">
+            <path d="M7 17 17 7M8 7h9v9" />
+          </svg></span>
+      </div>
+      <div class="container subpage-content">
+        <div class="workspace-grid">
+          <section class="panel primary-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">LINK INSPECTION</p>
+                <h2>Enter a website URL</h2>
+              </div><button class="text-link" type="button" data-route="qr">Scan QR code →</button>
+            </div>
+            <p class="muted-copy">NexGuard checks URL structure and configured threat sources. It never opens or visits
+              the site.</p><label class="field-label" for="urlInput">Website address</label>
+            <div class="url-input-wrap"><span><svg class="ui-icon ui-icon-small" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 17 17 7M8 7h9v9" />
+                </svg></span><input id="urlInput" class="text-input" type="url" placeholder="https://example.com"
+                autocomplete="url" spellcheck="false"></div><button class="btn btn-primary btn-wide" id="checkUrlButton"
+              type="button">Check this link <span>→</span></button>
+            <label class="consent-row"><input id="urlExternalLookupConsent" type="checkbox"><span>Allow optional
+                external reputation lookups. If configured, this sends the URL to Google Safe Browsing and/or PhishTank.
+                The site itself is never opened.</span></label>
+            <p class="fine-print">External lookup is off unless you check the box. URLs can contain private tokens or
+              account details; remove those before sharing. Checks may still use NexGuard’s local threat feed.</p>
+          </section>
+          <aside class="panel side-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">CURRENT URL CHECKS</p>
+                <h2>Link risk signals</h2>
+              </div><span class="report-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="8.5" />
+                  <path d="M12 7v5l3 2" />
+                </svg></span>
+            </div>
+            <div class="signal-list">
+              <div>
+                <div><strong>Domain & URL structure</strong>
+                  <p>Lookalike domains, misleading characters and unusual URL patterns.</p>
+                </div>
+              </div>
+              <div>
+                <div><strong>HTTPS & redirects</strong>
+                  <p>Protocol and redirect indicators; HTTPS alone does not guarantee safety.</p>
+                </div>
+              </div>
+              <div>
+                <div><strong>Reputation evidence</strong>
+                  <p>Known phishing or malicious reputation, where a configured service has a match.</p>
+                </div>
+              </div>
+            </div>
+            <div class="safe-callout"><strong>Stay cautious</strong>
+              <p>Do not enter passwords or personal details on a link you do not trust.</p>
+            </div>
+          </aside>
+        </div>
+        <section class="result-panel reveal" id="urlResult" aria-live="polite" hidden></section>
+        <div class="below-help"><span>Found a suspicious link?</span><button class="text-link"
+            data-route="support">Contact support <svg class="ui-icon ui-icon-small" viewBox="0 0 24 24"
+              aria-hidden="true">
+              <path d="M7 17 17 7M8 7h9v9" />
+            </svg></button></div>
+      </div>
+    </section>
+
+    <!-- QR SCANNER PAGE -->
+    <section class="page page-qr" id="page-qr" data-page="qr" aria-labelledby="qrTitle" hidden>
+      <div class="page-banner banner-url">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">QR CODE INSPECTION</p>
+          <h1 id="qrTitle">QR Code Scanner</h1>
+          <p>Decode QR images or camera captures safely. Extracted URLs run through the full URL detection pipeline
+            without ever opening them.</p>
+        </div><span class="banner-symbol" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"
+            aria-hidden="true">
+            <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h3v3h-3zM18 18h2v2h-2z" />
+          </svg></span>
+      </div>
+      <div class="container subpage-content">
+        <div class="workspace-grid">
+          <section class="panel primary-panel reveal" aria-labelledby="qrUploadHeading">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">DECODE & INSPECT</p>
+                <h2 id="qrUploadHeading">Upload QR image or use camera</h2>
+              </div><span class="step-chip">NEVER VISITED</span>
+            </div>
+            <p class="muted-copy">Upload a QR image (PNG, JPG, WEBP) or scan with your device camera. NexGuard shows the
+              decoded content first and never visits extracted links.</p>
+            <label class="drop-zone" id="qrDropZone" for="qrInput">
+              <input id="qrInput" class="visually-hidden" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,image/*">
+              <span class="upload-symbol" aria-hidden="true">↑</span><strong>Choose a QR image or drag it
+                here</strong><span class="drop-help">PNG, JPG, WEBP, GIF, BMP</span><span class="drop-limit">Maximum
+                image size: <strong>15 MB</strong></span>
+            </label>
+            <div class="file-summary" id="qrFileSummary" hidden>
+              <div class="file-type-icon">QR</div>
+              <div class="file-summary-main"><strong id="qrSelectedName">No image selected</strong><span
+                  id="qrSelectedDetails">—</span></div><button class="quiet-button" id="removeQrFile"
+                type="button">Remove</button>
+            </div>
+            <label class="consent-row"><input id="qrExternalLookupConsent" type="checkbox"><span>Allow optional external
+                reputation &amp; RDAP lookups if this QR contains a URL.</span></label>
+            <div class="button-row qr-actions-row">
+              <button class="btn btn-primary" id="scanQrImageButton" type="button">Decode &amp; check QR
+                <span>→</span></button>
+              <button class="btn btn-secondary" id="startQrCameraButton" type="button">Scan with camera</button>
+              <button class="btn btn-secondary" id="stopQrCameraButton" type="button" hidden>Stop camera</button>
+            </div>
+            <div class="qr-camera-wrap" id="qrCameraWrap" hidden>
+              <video id="qrCameraVideo" autoplay playsinline muted></video>
+              <canvas id="qrCameraCanvas" hidden></canvas>
+              <div class="qr-camera-bar">
+                <span id="qrCameraStatus">Point your camera at a single QR code…</span>
+                <button class="btn btn-small btn-primary" id="captureQrFrameButton" type="button">Capture &amp; scan
+                  frame</button>
+              </div>
+            </div>
+          </section>
+          <aside class="panel side-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">SAFE QR PIPELINE</p>
+                <h2>How QR checks work</h2>
+              </div><span class="report-icon">i</span>
+            </div>
+            <div class="report-list">
+              <div class="report-row">
+                <div><strong>1. Safe decoding</strong>
+                  <p>Extracts text from the QR image without opening or following any link.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>2. Content classification</strong>
+                  <p>Web URLs go through the URL detection pipeline; plain text, Wi-Fi, or other types are shown without
+                    URL scanning.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>3. Step-by-step transparency</strong>
+                  <p>Displays every URL pipeline stage: parsing, features, lookalikes, HTTPS, threat feeds, model score,
+                    and verdict.</p>
+                </div>
+              </div>
+            </div>
+            <div class="safe-callout"><strong>Never auto-opens</strong>
+              <p>Extracted links are displayed as safe text so you never accidentally visit a phishing page.</p>
+            </div>
+          </aside>
+        </div>
+        <section class="result-panel reveal" id="qrResult" aria-live="polite" hidden></section>
+        <div class="below-help"><span>Prefer typing a link?</span><button class="text-link" data-route="url">Open URL
+            scanner →</button></div>
+      </div>
+    </section>
+
+    <!-- APK PAGE -->
+    <section class="page page-apk" id="page-apk" data-page="apk" aria-labelledby="apkTitle" hidden>
+      <div class="page-banner banner-apk">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">ANDROID REVIEW</p>
+          <h1 id="apkTitle">APK Analyzer</h1>
+          <p>Review the Android package without installing or executing it.</p>
+        </div><span class="banner-symbol" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"
+            aria-hidden="true">
+            <path d="M7 3h10l4 4v10l-4 4H7l-4-4V7z" />
+            <path d="M9 8h6v8H9z" />
+          </svg></span>
+      </div>
+      <div class="container subpage-content">
+        <div class="workspace-grid">
+          <section class="panel primary-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">ANDROID PACKAGE</p>
+                <h2>Select an APK file</h2>
+              </div><span class="step-chip">STATIC ONLY</span>
+            </div>
+            <div class="security-warning"><span aria-hidden="true">!</span>
+              <div><strong>APKs are never installed</strong>
+                <p>NexGuard reads package metadata and Android permissions when its static-analysis library is
+                  available. This does not verify the publisher or prove the app is safe.
+                </p>
+              </div>
+            </div><label class="drop-zone apk-drop" id="apkDropZone" for="apkInput"><input id="apkInput"
+                class="visually-hidden" type="file" accept=".apk,application/vnd.android.package-archive"><span
+                class="upload-symbol" aria-hidden="true">↑</span><strong>Choose an APK to inspect</strong><span
+                id="apkSelectedName" class="drop-help">No APK selected</span><span class="drop-limit">Maximum APK size:
+                <strong>700 MB</strong></span></label>
+            <div class="metadata-grid">
+              <div class="metadata-item"><span>Package file</span><strong id="apkFileName">Not selected</strong></div>
+              <div class="metadata-item"><span>Selected size</span><strong id="apkSize">—</strong></div>
+            </div><button class="btn btn-primary btn-wide" id="analyzeApkButton" type="button">Check this APK
+              <span>→</span></button>
+            <p class="fine-print">APK files are uploaded to the configured backend, inspected statically, and deleted
+              after scanning. Signature authenticity is not verified.</p>
+          </section>
+          <aside class="panel side-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">STATIC CHECKLIST</p>
+                <h2>What will be inspected?</h2>
+              </div><span class="report-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m12 3 9 9-9 9-9-9z" />
+                  <path d="M9 12h6" />
+                </svg></span>
+            </div>
+            <div class="report-list">
+              <div class="report-row">
+                <div><strong>Package metadata</strong>
+                  <p>Package name, version, SDK levels, signing certificate fingerprint (SHA-256), and file SHA-256.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>Requested permissions</strong>
+                  <p>SMS, contacts, microphone, camera, location and other permissions in the manifest.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>Suspicious indicators</strong>
+                  <p>Static rules and trusted scanner findings, with rule names and evidence.</p>
+                </div>
+              </div>
+              <div class="report-row">
+                <div><strong>Possible harm & action</strong>
+                  <p>Explain why a finding matters and suggest safe next steps.</p>
+                </div>
+              </div>
+            </div>
+            <div class="safe-callout"><strong>Permissions need context</strong>
+              <p>A sensitive permission is a risk signal, not automatic proof of malware.</p>
+            </div>
+          </aside>
+        </div>
+        <section class="result-panel reveal" id="apkResult" aria-live="polite" hidden></section>
+        <div class="below-help"><span>Questions about APK safety?</span><button class="text-link"
+            data-route="support">Contact support <svg class="ui-icon ui-icon-small" viewBox="0 0 24 24"
+              aria-hidden="true">
+              <path d="M7 17 17 7M8 7h9v9" />
+            </svg></button></div>
+      </div>
+    </section>
+
+    <!-- HISTORY PAGE -->
+    <section class="page page-account" id="page-account" data-page="account" aria-labelledby="accountTitle" hidden>
+      <div class="page-banner banner-history">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">YOUR ACCOUNT</p>
+          <h1 id="accountTitle">Your Account</h1>
+          <p>Sign in to keep your scan history connected to you.</p>
+        </div><span class="banner-symbol" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"
+            aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5" />
+            <path d="M12 7v5l3 2" />
+          </svg></span>
+      </div>
+      <div class="container subpage-content account-layout">
+        <section class="panel primary-panel reveal account-panel">
+          <div class="account-tabs" role="tablist" aria-label="Account access"><button class="account-tab active"
+              id="loginTab" type="button" role="tab" aria-selected="true">Login</button><button class="account-tab"
+              id="registerTab" type="button" role="tab" aria-selected="false">Register</button></div>
+          <form id="accountForm" novalidate><label class="field-label" for="accountEmail">Email address</label><input
+              class="text-input" id="accountEmail" name="email" type="email" autocomplete="email" required
+              placeholder="you@example.com"><label class="field-label" for="accountPassword">Password</label>
+            <div class="password-input-wrap"><input class="text-input" id="accountPassword" name="password"
+                type="password" autocomplete="current-password" minlength="8" required
+                placeholder="At least 8 characters"><button class="icon-button password-toggle" id="passwordToggle"
+                type="button" aria-label="Show password" title="Show password"><svg class="eye-open" viewBox="0 0 24 24"
+                  aria-hidden="true">
+                  <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg><svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M3 3 21 21M10.6 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a16 16 0 0 1-3.1 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.8 10.8 0 0 0 3-.4" />
+                  <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+                </svg></button></div>
+            <div id="confirmPasswordWrap" hidden><label class="field-label" for="accountConfirmPassword">Confirm
+                password</label>
+              <div class="password-input-wrap"><input class="text-input" id="accountConfirmPassword"
+                  name="confirmPassword" type="password" autocomplete="new-password" minlength="8"
+                  placeholder="Enter your password again"><button class="icon-button password-toggle"
+                  id="confirmPasswordToggle" type="button" aria-label="Show password" title="Show password"><svg
+                    class="eye-open" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg><svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="M3 3 21 21M10.6 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a16 16 0 0 1-3.1 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.8 10.8 0 0 0 3-.4" />
+                    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+                  </svg></button></div>
+            </div>
+            <p class="form-error" id="accountError" role="alert" hidden></p><button class="btn btn-primary btn-wide"
+              id="accountSubmitButton" type="submit">Login <span>→</span></button><button
+              class="text-link account-forgot" id="forgotPasswordLink" type="button">Forgot password?</button>
+          </form>
+          <div class="password-reset-flow" id="passwordResetFlow" hidden>
+            <form id="resetRequestForm" data-reset-step="1" novalidate>
+              <h2>Reset your password</h2>
+              <p class="muted-copy">Enter the email address for your NexGuard account.</p><label class="field-label"
+                for="resetEmail">Email address</label><input class="text-input" id="resetEmail" type="email"
+                autocomplete="email" required placeholder="you@example.com">
+              <p class="form-error" id="resetRequestError" role="alert" hidden></p><button
+                class="btn btn-primary btn-wide" id="resetRequestButton" type="submit">Send code</button>
+            </form>
+            <form id="resetVerifyForm" data-reset-step="2" novalidate hidden>
+              <h2>Enter your code</h2>
+              <p class="reset-success-message" id="resetRequestNotice" role="status" hidden>If that email exists, a code
+                has been sent.</p>
+              <p class="muted-copy">Code sent to <strong id="resetEmailLabel"></strong>. Check your inbox.</p><label
+                class="field-label" for="resetOtp">6-digit code</label><input class="text-input" id="resetOtp"
+                type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required
+                placeholder="000000">
+              <p class="form-error" id="resetVerifyError" role="alert" hidden></p><button
+                class="btn btn-primary btn-wide" id="resetVerifyButton" type="submit">Verify code</button>
+            </form>
+            <form id="resetPasswordForm" data-reset-step="3" novalidate hidden>
+              <h2>Choose a new password</h2>
+              <p class="muted-copy">Updating password for <strong id="resetPasswordEmailLabel"></strong>.</p><label
+                class="field-label" for="resetNewPassword">New password</label>
+              <div class="password-input-wrap"><input class="text-input" id="resetNewPassword" type="password"
+                  autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"><button
+                  class="icon-button password-toggle" id="resetNewPasswordToggle" type="button"
+                  aria-label="Show password" title="Show password"><svg class="eye-open" viewBox="0 0 24 24"
+                    aria-hidden="true">
+                    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg><svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="M3 3 21 21M10.6 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a16 16 0 0 1-3.1 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.8 10.8 0 0 0 3-.4" />
+                    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+                  </svg></button></div><label class="field-label" for="resetConfirmPassword">Confirm new
+                password</label>
+              <div class="password-input-wrap"><input class="text-input" id="resetConfirmPassword" type="password"
+                  autocomplete="new-password" minlength="8" required placeholder="Enter it again"><button
+                  class="icon-button password-toggle" id="resetConfirmPasswordToggle" type="button"
+                  aria-label="Show password" title="Show password"><svg class="eye-open" viewBox="0 0 24 24"
+                    aria-hidden="true">
+                    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg><svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="M3 3 21 21M10.6 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a16 16 0 0 1-3.1 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.8 10.8 0 0 0 3-.4" />
+                    <path d="M9.9 9.9a3 3 0 0 1 4.2 4.2" />
+                  </svg></button></div>
+              <p class="form-error" id="resetPasswordError" role="alert" hidden></p><button
+                class="btn btn-primary btn-wide" id="resetSubmitButton" type="submit">Reset password</button>
+            </form>
+          </div>
+        </section>
+        <aside class="panel side-panel reveal">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">YOUR WORKSPACE</p>
+              <h2>Scan as a guest or member</h2>
+            </div><span class="report-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M12 7v5l3 2" />
+              </svg></span>
+          </div>
+          <p class="muted-copy">You can scan files, URLs, and APKs without signing in. Log in when you want your scan
+            history saved to your account.</p>
+        </aside>
+      </div>
+    </section>
+
+    <section class="page page-history" id="page-history" data-page="history" aria-labelledby="historyTitle" hidden>
+      <div class="page-banner banner-history">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">WORKSPACE ACTIVITY</p>
+          <h1 id="historyTitle">Scan History</h1>
+          <p>Review recent submissions and reopen saved account reports.</p>
+        </div><span class="banner-symbol" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"
+            aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5" />
+            <path d="M12 7v5l3 2" />
+          </svg></span>
+      </div>
+      <div class="container subpage-content">
+        <p class="guest-history-note" id="guestHistoryNotice" hidden>You are scanning as a guest. Log in to keep your
+          scan history.</p>
+        <div class="history-summary">
+          <div class="summary-tile"><span>Session entries</span><strong id="historyCount">0</strong></div>
+          <div class="summary-tile"><span>Report details</span><strong>Per scan <small>coverage shown</small></strong>
+          </div>
+          <div class="summary-tile"><span>Stored</span><strong id="historyStoredLabel">This tab only</strong></div>
+        </div>
+        <section class="panel history-panel reveal">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">ACTIVITY LOG</p>
+              <h2>Recent submissions</h2>
+            </div><button class="btn btn-small btn-secondary" id="clearHistoryButton" type="button">Clear
+              history</button>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>ITEM</th>
+                  <th>TYPE</th>
+                  <th>RISK / STATUS</th>
+                  <th>TIME</th>
+                </tr>
+              </thead>
+              <tbody id="historyTable">
+                <tr>
+                  <td colspan="4" class="empty-state">No submissions yet. Use a scanner to add a report.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="fine-print" id="historyFinePrint">Guest history stays in memory while this page stays open.</p>
+        </section>
+        <section class="result-panel reveal" id="historyDetailResult" aria-live="polite" hidden></section>
+        <div class="below-help"><span>Need to understand a result?</span><button class="text-link"
+            data-route="support">Contact support <svg class="ui-icon ui-icon-small" viewBox="0 0 24 24"
+              aria-hidden="true">
+              <path d="M7 17 17 7M8 7h9v9" />
+            </svg></button></div>
+      </div>
+    </section>
+
+    <!-- FEEDBACK QUALITY DASHBOARD PAGE -->
+    <section class="page page-feedback" id="page-feedback" data-page="feedback" aria-labelledby="feedbackTitle" hidden>
+      <div class="page-banner banner-history">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">QUALITY MONITORING</p>
+          <h1 id="feedbackTitle">Feedback Quality Dashboard</h1>
+          <p>Aggregate user feedback on report clarity and accuracy. Feedback never alters scan verdicts automatically.
+          </p>
+        </div><span class="banner-symbol" aria-hidden="true">★</span>
+      </div>
+      <div class="container subpage-content">
+        <div class="safe-callout" style="margin-bottom:18px"><strong>Separation policy</strong>
+          <p>User feedback is tracked for quality review only. A single report never automatically overrides scanner
+            verdicts.</p>
+        </div>
+        <div class="history-summary" id="feedbackSummaryTiles">
+          <div class="summary-tile"><span>Total feedback</span><strong id="fbTotalCount">0</strong></div>
+          <div class="summary-tile"><span>Helpful reports</span><strong id="fbHelpfulCount">0</strong></div>
+          <div class="summary-tile"><span>False positives</span><strong id="fbFalsePositiveCount">0</strong></div>
+          <div class="summary-tile"><span>False negatives</span><strong id="fbFalseNegativeCount">0</strong></div>
+        </div>
+        <div class="workspace-grid" style="margin-top:18px">
+          <section class="panel primary-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">CATEGORY BREAKDOWN</p>
+                <h2>Feedback by category</h2>
+              </div><button class="btn btn-small btn-secondary" id="refreshFeedbackButton"
+                type="button">Refresh</button>
+            </div>
+            <div id="feedbackCategoryBars" class="feedback-bars">
+              <p class="muted-copy">No feedback submitted yet.</p>
+            </div>
+          </section>
+          <section class="panel side-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">RECENT SUBMISSIONS</p>
+                <h2>Latest feedback</h2>
+              </div>
+            </div>
+            <div id="feedbackRecentList" class="report-list">
+              <p class="muted-copy">No recent feedback entries.</p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONTACT SUPPORT PAGE -->
+    <section class="page page-support" id="page-support" data-page="support" aria-labelledby="supportTitle" hidden>
+      <div class="page-banner banner-support">
+        <div class="banner-veil"></div>
+        <div class="banner-content">
+          <p class="eyebrow">HELP & SUPPORT</p>
+          <h1 id="supportTitle">Contact Support</h1>
+          <p>Ask about NexGuard or report a suspected fake site, app, call, message, or payment scam.</p>
+        </div><span class="banner-symbol" aria-hidden="true">?</span>
+      </div>
+      <div class="container subpage-content">
+        <section class="panel complaint-panel reveal" aria-labelledby="complaintHeading">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">SUSPECTED ONLINE FRAUD</p>
+              <h2 id="complaintHeading">Report an incident</h2>
+            </div>
+            <span class="step-chip">PRIVATE TRACKING</span>
+          </div>
+          <p class="section-subtitle">Prepare an editable incident report in two steps: fill in the facts you know, then
+            review user claims vs. NexGuard scan findings before saving, copying, or downloading. Reports are text-only,
+            kept up to 90 days if saved, and never sent to third parties.</p>
+          <div class="complaint-grid">
+            <form id="complaintForm" class="complaint-form">
+              <label class="field-label" for="complaintCategory">What happened?</label>
+              <select class="text-input" id="complaintCategory" name="category" required>
+                <option value="">Choose incident type</option>
+                <option value="fake_website">Fake or suspicious website / phishing link</option>
+                <option value="fake_app">Fake or harmful app / APK</option>
+                <option value="call_or_message">Fraudulent call, SMS, messaging account, or social profile</option>
+                <option value="payment_fraud">Payment request or transaction fraud (UPI, card, bank)</option>
+                <option value="impersonation">Brand, bank, government, or person impersonation</option>
+                <option value="other">Other suspected cyber incident</option>
+              </select>
+              <p class="fine-print complaint-category-hint" id="complaintCategoryHint" hidden></p>
+              <label class="field-label" id="complaintIdentifierLabel" for="complaintIdentifier">Suspected website, app, phone, messaging handle,
+                social profile, or payment ID</label>
+              <input class="text-input" id="complaintIdentifier" name="suspect_identifier" maxlength="500" required
+                placeholder="Paste URL, app name, caller number, @handle, profile link, or payment handle">
+              <label class="field-label" for="complaintDate">When did it happen? (optional)</label>
+              <input class="text-input" id="complaintDate" name="incident_date" type="date">
+              <label class="field-label" id="complaintDescriptionLabel" for="complaintDescription">Describe what happened (user claims)</label>
+              <textarea class="text-input message-input" id="complaintDescription" name="description" minlength="20"
+                maxlength="5000" required
+                placeholder="Describe the sequence of events and requests made. Never enter passwords, PINs, OTPs, CVVs, or full card numbers."></textarea>
+              <label class="field-label" id="complaintLossLabel" for="complaintLoss">Money or payment requested / lost (optional)</label>
+              <input class="text-input" id="complaintLoss" name="loss_amount" maxlength="80"
+                placeholder="Amount and currency, e.g. INR 2,500">
+              <label class="field-label" for="complaintLinkedScan">Attach a saved NexGuard scan (optional)</label>
+              <select class="text-input" id="complaintLinkedScan" name="scan_id">
+                <option value="">None (user claims only — no NexGuard scan linked)</option>
+              </select>
+              <p class="fine-print" id="complaintLinkedScanHint">Sign in with saved scan history to include verified
+                NexGuard scan findings separately from your statements.</p>
+              <label class="field-label" id="complaintEvidenceLabel" for="complaintEvidence">Local evidence notes you have saved (optional,
+                text-only)</label>
+              <textarea class="text-input" id="complaintEvidence" name="evidence_notes" maxlength="2000"
+                placeholder="List UTR/reference IDs or screenshots kept on your device. Do not upload files or card/OTP details here."></textarea>
+              <label class="consent-row"><input type="checkbox" name="consent" required><span>I understand this
+                  text-only report contains my statements, is not an official government complaint, and requires me to
+                  verify the draft, complete any official OTP or identity check on the official portal, and submit it
+                  myself.</span></label>
+              <div class="security-warning"><span aria-hidden="true">!</span>
+                <div><strong>Never enter passwords, ATM/UPI PINs, OTPs, CVVs, or full card numbers.</strong><br>Complete
+                  official identity or OTP checks only inside the official government reporting portal.</div>
+              </div>
+              <p class="form-error" id="complaintError" role="alert" hidden></p>
+              <button class="btn btn-primary btn-wide" id="complaintSubmitButton" type="submit">Review &amp; edit draft
+                <span>→</span></button>
+            </form>
+            <div class="complaint-side">
+              <section class="faq-item"><strong>What happens next?</strong>
+                <p>First you inspect a separated review of your claims vs. NexGuard scan facts, plus a tailored evidence
+                  checklist and portal instructions. Saving a private tracking record is optional, takes a reference and
+                  one-time code, and never replaces submitting officially yourself. Outcomes and timelines depend on the
+                  authority handling your case.</p>
+              </section>
+              <form id="complaintTrackForm" class="track-form">
+                <h3>Open saved draft status</h3>
+                <label class="field-label" for="trackReference">Reference</label><input class="text-input"
+                  id="trackReference" name="reference" required placeholder="NGC-…">
+                <label class="field-label" for="trackToken">Private tracking code</label><input class="text-input"
+                  id="trackToken" name="tracking_token" required autocomplete="off"
+                  placeholder="Code shown when you saved">
+                <p class="form-error" id="trackError" role="alert" hidden></p>
+                <button class="btn btn-secondary btn-wide" id="trackSubmitButton" type="submit">Check status</button>
+              </form>
+            </div>
+          </div>
+          <section id="complaintReviewPanel" class="complaint-review" aria-live="polite" hidden></section>
+          <section id="complaintResult" class="complaint-result" aria-live="polite" hidden></section>
+        </section>
+        <details class="panel complaint-admin-panel">
+          <summary>Staff complaint review</summary>
+          <p class="fine-print">Restricted prototype view. Enter the server-side staff token; it stays in this page’s
+            memory and is cleared on reload.</p>
+          <form id="complaintAdminForm" class="admin-controls">
+            <label class="field-label" for="complaintAdminToken">Staff token</label>
+            <input class="text-input" id="complaintAdminToken" type="password" autocomplete="off" required
+              placeholder="NEXGUARD_ADMIN_TOKEN">
+            <label class="field-label" for="complaintAdminFilter">Filter status</label>
+            <select class="text-input" id="complaintAdminFilter">
+              <option value="">All cases</option>
+              <option value="received">Received</option>
+              <option value="under_review">Under review</option>
+              <option value="needs_information">Needs information</option>
+              <option value="draft_prepared">Draft prepared</option>
+              <option value="closed">Closed</option>
+            </select>
+            <button class="btn btn-secondary btn-small" id="complaintAdminLoad" type="submit">Load complaint
+              queue</button>
+            <button class="btn btn-secondary btn-small" id="supportAdminLoad" type="button">Load support
+              messages</button>
+          </form>
+          <p class="form-error" id="complaintAdminError" role="alert" hidden></p>
+          <div id="complaintAdminList" class="complaint-admin-list" aria-live="polite"></div>
+          <div id="supportAdminList" class="complaint-admin-list" aria-live="polite"></div>
+        </details>
+        <div class="workspace-grid support-grid">
+          <section class="panel primary-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">SEND A MESSAGE</p>
+                <h2>How can we help?</h2>
+              </div><span class="step-chip">SUPPORT</span>
+            </div>
+            <form id="supportForm"><label class="field-label" for="supportName">Your name</label><input
+                class="text-input" id="supportName" name="name" maxlength="80" autocomplete="name" required
+                placeholder="Enter your name"><label class="field-label" for="supportEmail">Email address</label><input
+                class="text-input" id="supportEmail" name="email" type="email" maxlength="180" autocomplete="email"
+                required placeholder="you@example.com"><label class="field-label" for="supportTopic">What do you need
+                help with?</label><select class="text-input" id="supportTopic" name="topic" required>
+                <option value="">Choose a topic</option>
+                <option>File scanner</option>
+                <option>URL scanner</option>
+                <option>APK static analysis</option>
+                <option>Understanding a report</option>
+                <option>Website bug or layout</option>
+                <option>Other</option>
+              </select><label class="field-label" for="supportMessage">Message</label><textarea
+                class="text-input message-input" id="supportMessage" name="message" minlength="10" maxlength="1500"
+                required placeholder="Describe the issue in simple words..."></textarea>
+              <p class="form-error" id="supportError" role="alert" hidden></p><button class="btn btn-primary btn-wide"
+                id="supportSubmitButton" type="submit">Send support request <span>→</span></button>
+              <p class="fine-print">Your message is stored for the NexGuard team. No email is sent automatically.</p>
+            </form>
+          </section>
+          <aside class="panel side-panel reveal">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">QUICK GUIDANCE</p>
+                <h2>Before contacting us</h2>
+              </div><span class="report-icon">i</span>
+            </div>
+            <div class="faq-item"><strong>What does a scan result prove?</strong>
+              <p>It reports only the checks that actually ran. No detection is not proof that a file or link is safe.
+              </p>
+            </div>
+            <div class="faq-item"><strong>Can I upload an APK to execute it?</strong>
+              <p>No. The project is designed for static analysis. APKs must never be installed or executed by the
+                website.</p>
+            </div>
+            <div class="faq-item"><strong>Why can't I see a malware family?</strong>
+              <p>A family name should appear only when a trusted engine returns a matching detection and evidence.</p>
+            </div>
+            <div class="faq-item"><strong>Can I upload large files to the hosted version?</strong>
+              <p>The 700 MB cap is for the local prototype. Vercel Functions normally accept request bodies up to 4.5
+                MB, so large-file scanning needs a separate upload and scanning service.</p>
+            </div>
+            <div class="faq-item"><strong>Will NexGuard file the government complaint for me?</strong>
+              <p>No. NexGuard prepares an editable draft; you review it and submit it through the official portal. Never
+                share OTPs with us.</p>
+            </div>
+            <p class="contact-line">For suspected cybercrime in India, visit <a href="https://cybercrime.gov.in/"
+                target="_blank" rel="noopener noreferrer">the official cybercrime reporting portal</a>.</p>
+          </aside>
+        </div>
+        <div class="below-help"><span>Back to the workspace?</span><button class="text-link" data-route="home">Return to
+            overview <svg class="ui-icon ui-icon-small" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 17 17 7M8 7h9v9" />
+            </svg></button></div>
+      </div>
+    </section>
+
+    <footer class="app-footer"><span>© NexGuard · Academic security prototype</span><span>Inspect safely. Never execute
+        unknown files.</span><span><button data-route="support" class="footer-link">Contact support</button> · <button
+          data-route="home" class="footer-link">Back to overview</button></span></footer>
+  </main>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript>
+    <div class="noscript-message">NexGuard needs JavaScript enabled to navigate between tools.</div>
+  </noscript>
+</body>
+
+</html>

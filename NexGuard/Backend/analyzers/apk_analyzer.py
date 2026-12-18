@@ -1,5 +1,7 @@
 """APK manifest permissions, metadata, and signing certificate fingerprint. APKs are only read, never installed or run."""
 import hashlib
+import zipfile
+from .apk_manifest import read_manifest
 
 try:
     try:
@@ -118,6 +120,31 @@ def _manifest_signals(package):
         + counts["exported_providers"]
     )
     return counts
+
+
+def apk_analyze_basic(path):
+    """Hosted inspection uses bounded stdlib parsing and never installs an APK."""
+    try:
+        metadata, perms = read_manifest(path)
+        with zipfile.ZipFile(path) as archive:
+            metadata["v1_signature_block_present"] = any(
+                i.filename.upper().startswith("META-INF/") and
+                i.filename.upper().endswith((".RSA", ".DSA", ".EC"))
+                for i in archive.infolist()
+            )
+        indicators = []
+        for permission in perms:
+            if permission in SENSITIVE:
+                severity, title = SENSITIVE[permission]
+                indicators.append({"type": "apk_risk" if severity == "high" else "sensitive_permissions",
+                                   "severity": severity, "title": title,
+                                   "evidence": f"{permission} (static permission signal)."})
+        if metadata["debuggable"]:
+            indicators.append({"type": "apk_risk", "severity": "medium", "title": "APK is marked debuggable",
+                               "evidence": "Manifest declares android:debuggable=true."})
+        return {"indicators": indicators, "metadata": metadata, "error": None}
+    except (ValueError, OSError, zipfile.BadZipFile, UnicodeError, OverflowError):
+        return {"indicators": [], "metadata": None, "error": "APK manifest could not be read within safety limits."}
 
 
 def apk_analyze(path):

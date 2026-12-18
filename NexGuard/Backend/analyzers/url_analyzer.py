@@ -6,12 +6,31 @@
 from datetime import datetime, timezone
 import json, os, re, socket, time, urllib.error, urllib.request
 from urllib.parse import urlencode, urlparse
+from .providers import result as provider_result
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLOCKLIST_PATH = os.environ.get("NEXGUARD_BLOCKLIST", os.path.join(BASE, "feeds", "blocklist.txt"))
-GSB_KEY = os.environ.get("GSB_API_KEY", "")
+GSB_KEY = os.environ.get("GSB_API_KEY", "").strip()
 PHISHTANK_KEY = os.environ.get("PHISHTANK_API_KEY", "").strip()
 PHISHTANK_USER_AGENT = os.environ.get("PHISHTANK_USER_AGENT", "phishtank/nexguard").strip() or "phishtank/nexguard"
+
+
+def _gsb_key():
+    if "GSB_API_KEY" in os.environ:
+        return os.environ["GSB_API_KEY"].strip()
+    return GSB_KEY.strip()
+
+
+def _phishtank_key():
+    if "PHISHTANK_API_KEY" in os.environ:
+        return os.environ["PHISHTANK_API_KEY"].strip()
+    return PHISHTANK_KEY.strip()
+
+
+def _phishtank_user_agent():
+    if "PHISHTANK_USER_AGENT" in os.environ:
+        return os.environ["PHISHTANK_USER_AGENT"].strip() or "phishtank/nexguard"
+    return PHISHTANK_USER_AGENT
 
 SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "is.gd", "cutt.ly", "rb.gy", "shorturl.at", "ow.ly",
               "buff.ly", "tiny.cc", "rebrand.ly", "s.id", "v.gd", "t.ly"}
@@ -27,7 +46,8 @@ BRANDS = {
     "netflix": {"netflix.com"}, "paytm": {"paytm.com"}, "phonepe": {"phonepe.com"}, "sbi": {"sbi.co.in", "onlinesbi.sbi", "sbi.bank.in"},
     "hdfcbank": {"hdfcbank.com"}, "icicibank": {"icicibank.com"}, "flipkart": {"flipkart.com"}, "irctc": {"irctc.co.in"},
 }
-WORDS = ("login", "verify", "secure", "wallet", "kyc", "signin", "password")
+WORDS = ("login", "verify", "secure", "wallet", "kyc", "signin", "password",
+         "account-update", "account-verify", "verify-account", "password-reset", "reset-password")
 KEYWORD_GROUPS = {
     "INVESTMENT": ("invest", "profit", "double", "forex", "trading", "bonus", "crypto", "mining", "returns", "guaranteed"),
     "JOB SCAM": ("job", "earn", "work-from-home", "vacancy", "telegram", "parttime", "daily-payment"),
@@ -38,7 +58,30 @@ KEYWORD_GROUPS = {
 _LEET = str.maketrans("0135", "oles")
 RDAP_CACHE_TTL_SECONDS = 24 * 3600
 RDAP_NEW_DOMAIN_DAYS = 30
+PROVIDER_RESPONSE_MAX_BYTES = 1024 * 1024
+PROVIDER_RESPONSE_CHUNK_BYTES = 64 * 1024
 _rdap_cache = {}
+
+
+def _read_bounded_response(response, max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
+                           chunk_bytes=PROVIDER_RESPONSE_CHUNK_BYTES):
+    """Read a provider response in bounded chunks and reject bodies over the cap."""
+    if max_bytes < 0 or chunk_bytes <= 0:
+        raise ValueError("Invalid provider response read limit")
+    chunks = []
+    total = 0
+    while True:
+        read_size = min(chunk_bytes, max_bytes + 1 - total)
+        chunk = response.read(read_size)
+        if not chunk:
+            break
+        if not isinstance(chunk, (bytes, bytearray)):
+            raise ValueError("Invalid provider response body")
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("Provider response exceeded size limit")
+        chunks.append(bytes(chunk))
+    return b"".join(chunks)
 
 
 def registrable(host):
@@ -113,29 +156,39 @@ def _load_blocklist():
 
 
 def _gsb(url):
+    gsb_key = _gsb_key()
     body = json.dumps({"client": {"clientId": "nexguard", "clientVersion": "1.0"},
                        "threatInfo": {"threatTypes": ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE",
                                                       "POTENTIALLY_HARMFUL_APPLICATION"],
                                       "platformTypes": ["ANY_PLATFORM"], "threatEntryTypes": ["URL"],
                                       "threatEntries": [{"url": url}]}}).encode()
-    req = urllib.request.Request("https://safebrowsing.googleapis.com/v4/threatMatches:find?key=" + GSB_KEY,
+    req = urllib.request.Request("https://safebrowsing.googleapis.com/v4/threatMatches:find?key=" + gsb_key,
                                  data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=4) as r:
-        return [m.get("threatType", "") for m in json.loads(r.read().decode()).get("matches", [])]
+        payload = json.loads(_read_bounded_response(r).decode("utf-8"))
+        return [m.get("threatType", "") for m in payload.get("matches", [])]
 
 
 def _phishtank(url):
     """Look up a URL via PhishTank's documented API; this sends the URL to PhishTank."""
+    pt_key = _phishtank_key()
     fields = {"url": url, "format": "json"}
-    if PHISHTANK_KEY:
-        fields["app_key"] = PHISHTANK_KEY
+    if pt_key:
+        fields["app_key"] = pt_key
     body = urlencode(fields).encode("ascii")
     req = urllib.request.Request(
         "https://checkurl.phishtank.com/checkurl/", data=body,
-        headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": PHISHTANK_USER_AGENT})
+        headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": _phishtank_user_agent()})
     with urllib.request.urlopen(req, timeout=5) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    result = payload.get("results", {}) if isinstance(payload, dict) else {}
+        payload = json.loads(_read_bounded_response(response).decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid PhishTank response payload")
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    if payload.get("errortext") or str(meta.get("status", "")).lower() == "error":
+        raise ValueError(str(payload.get("errortext") or "PhishTank API returned an error"))
+    result = payload.get("results")
+    if not isinstance(result, dict):
+        raise ValueError("Missing PhishTank results object")
     # Only treat a community-confirmed, currently valid entry as a positive match.
     return bool(result.get("in_database") is True
                 and str(result.get("verified", "")).lower() in ("y", "yes", "true")
@@ -143,18 +196,18 @@ def _phishtank(url):
 
 
 def _rdap_domain_age(reg):
-    """Look up domain registration age via public RDAP JSON with a 24h in-memory cache."""
+    """Return registration age, timestamp, and whether the value came from cache."""
     now = time.time()
     cached = _rdap_cache.get(reg)
     if cached and (now - cached["fetched_at"]) < RDAP_CACHE_TTL_SECONDS:
-        return cached["age_days"], cached["registered_at"]
+        return cached["age_days"], cached["registered_at"], True
 
     req = urllib.request.Request(
         f"https://rdap.org/domain/{reg}",
         headers={"Accept": "application/rdap+json, application/json", "User-Agent": "NexGuard/1.0 (Academic RDAP lookup)"},
     )
     with urllib.request.urlopen(req, timeout=3) as response:
-        payload = json.loads(response.read().decode("utf-8"))
+        payload = json.loads(_read_bounded_response(response).decode("utf-8"))
     registered_at = None
     for ev in payload.get("events", []) or []:
         if str(ev.get("eventAction", "")).lower() == "registration" and ev.get("eventDate"):
@@ -169,7 +222,7 @@ def _rdap_domain_age(reg):
     if len(_rdap_cache) >= 1000:
         _rdap_cache.clear()
     _rdap_cache[reg] = {"fetched_at": now, "age_days": age_days, "registered_at": registered_at}
-    return age_days, registered_at
+    return age_days, registered_at, False
 
 
 def blocklist_status():
@@ -183,19 +236,20 @@ def blocklist_status():
 def sources():
     blocklist = blocklist_status()
     return {"blocklist": blocklist["loaded"], "blocklist_count": blocklist["count"],
-            "blocklist_age_days": blocklist["age_days"], "safe_browsing": bool(GSB_KEY),
-            "phishtank": bool(PHISHTANK_KEY), "rdap": True}
+            "blocklist_age_days": blocklist["age_days"], "safe_browsing": bool(_gsb_key()),
+            "phishtank": bool(_phishtank_key()), "rdap": True}
 
 
 def _scrub_provider_keys(text):
     out = str(text or "")
-    for secret in (GSB_KEY, PHISHTANK_KEY):
+    for secret in (_gsb_key(), _phishtank_key(), GSB_KEY, PHISHTANK_KEY):
         if secret:
             out = out.replace(secret, "[REDACTED]")
     return out
 
 
 def analyze_url(url, allow_external_lookups=False):
+    allow_external_lookups = allow_external_lookups is True
     u = urlparse(url)
     host = (u.hostname or "").lower()
     if u.scheme not in ("http", "https") or not host:
@@ -225,9 +279,10 @@ def analyze_url(url, allow_external_lookups=False):
                 "Found in the local threat blocklist.", "known_bad_url",
                 step="threat_feed", source="Local Threat Blocklist")
 
-    gsb_state = "not_run" if GSB_KEY and not allow_external_lookups else "unavailable"
+    gsb_key = _gsb_key()
+    gsb_state = "not_run" if not allow_external_lookups else "unavailable"
     gsb_hit = False
-    if GSB_KEY and allow_external_lookups:
+    if gsb_key and allow_external_lookups:
         try:
             hits = _gsb(url)
             checked.append("safe_browsing")
@@ -239,7 +294,7 @@ def analyze_url(url, allow_external_lookups=False):
                     step="threat_feed", source="Google Safe Browsing")
         except (socket.timeout, TimeoutError) as e:
             gsb_state = "timed_out"
-            notes.append(f"Safe Browsing lookup timed out: {e}")
+            notes.append(f"Safe Browsing lookup timed out: {_scrub_provider_keys(e)}")
         except Exception as e:
             if "timed out" in str(e).lower():
                 gsb_state = "timed_out"
@@ -247,9 +302,10 @@ def analyze_url(url, allow_external_lookups=False):
                 gsb_state = "failed"
             notes.append(f"Safe Browsing lookup failed: {_scrub_provider_keys(e)}")
 
-    phishtank_state = "not_run" if PHISHTANK_KEY and not allow_external_lookups else "unavailable"
+    phishtank_key = _phishtank_key()
+    phishtank_state = "not_run" if not allow_external_lookups else "unavailable"
     phishtank_hit = False
-    if PHISHTANK_KEY and allow_external_lookups:
+    if phishtank_key and allow_external_lookups:
         try:
             phish_match, _ = _phishtank(url)
             checked.append("phishtank")
@@ -282,24 +338,27 @@ def analyze_url(url, allow_external_lookups=False):
     domain_age_state = "unavailable" if raw_ip else ("not_run" if not allow_external_lookups else "unavailable")
     domain_age_days = None
     domain_age_hit = False
+    rdap_missing_date = False
+    domain_age_cached = False
     if not raw_ip and allow_external_lookups:
         try:
-            domain_age_days, _ = _rdap_domain_age(reg)
+            domain_age_days, _, domain_age_cached = _rdap_domain_age(reg)
             if domain_age_days is not None:
-                domain_age_state = "completed"
+                domain_age_state = "cached" if domain_age_cached else "completed"
                 if domain_age_days < RDAP_NEW_DOMAIN_DAYS:
                     domain_age_hit = True
                     add("medium", "Newly registered domain",
                         f"Domain '{reg}' was registered {domain_age_days} day(s) ago according to RDAP. Newly created domains are often used in short-lived scams.",
                         step="https_domain_age", source="RDAP Domain Registration")
             else:
+                rdap_missing_date = True
                 domain_age_state = "unavailable"
         except (socket.timeout, TimeoutError):
             domain_age_state = "timed_out"
             notes.append("RDAP domain-age lookup timed out.")
         except Exception as e:
             domain_age_state = "timed_out" if "timed out" in str(e).lower() else "failed"
-            notes.append(f"RDAP lookup failed: {e}")
+            notes.append(f"RDAP lookup failed: {_scrub_provider_keys(e)}")
 
     if u.scheme == "http":
         add("medium", "Link is not encrypted (HTTP)",
@@ -323,8 +382,11 @@ def analyze_url(url, allow_external_lookups=False):
     for brand, real in BRANDS.items():
         if reg in real or any(reg.endswith("." + r) for r in real):
             continue
-        exact = any(t.translate(_LEET) == brand for t in labels)
-        inside = len(brand) >= 6 and brand in host.translate(_LEET).replace(".", "").replace("-", "")
+        # Normalize common visual substitutions before testing exact brand tokens.
+        # In particular, "rn" is often used to imitate a lowercase "m" (e.g. arnazon).
+        lookalike_host = host.translate(_LEET).replace("rn", "m").replace("vv", "w")
+        exact = any(t.translate(_LEET).replace("rn", "m").replace("vv", "w") == brand for t in labels)
+        inside = len(brand) >= 6 and brand in lookalike_host.replace(".", "").replace("-", "")
         if exact or inside:
             add("high" if exact else "medium", f"May imitate {brand.title()}",
                 f"The name contains '{brand}' but the real site is not {sorted(real)[0]}.", step="domain_lookalike")
@@ -374,6 +436,12 @@ def analyze_url(url, allow_external_lookups=False):
         age_note = "RDAP domain-age lookup was not run (external lookup consent unchecked)."
     elif raw_ip:
         age_note = "Domain-age lookup is not applicable to raw IP addresses."
+    elif rdap_missing_date:
+        age_note = "RDAP lookup returned no domain registration date."
+    elif domain_age_state == "timed_out":
+        age_note = "RDAP domain-age lookup timed out."
+    elif domain_age_cached:
+        age_note = "Domain-age result came from cached RDAP data; no RDAP request was made for this scan."
     else:
         age_note = "RDAP domain-age lookup could not be completed."
 
@@ -382,6 +450,12 @@ def analyze_url(url, allow_external_lookups=False):
         if u.scheme == "http"
         else "Uses HTTPS encryption (note: scammers can also use HTTPS)."
     )
+    if u.scheme == "http" or domain_age_hit:
+        https_age_status = "warning_found"
+    elif domain_age_state in ("timed_out", "failed", "not_run", "unavailable"):
+        https_age_status = domain_age_state
+    else:
+        https_age_status = "completed"
 
     pipeline_steps = [
         {
@@ -411,7 +485,7 @@ def analyze_url(url, allow_external_lookups=False):
         {
             "id": "https_domain_age",
             "name": "HTTPS & domain-age checks",
-            "status": "warning_found" if (u.scheme == "http" or domain_age_hit) else "completed",
+            "status": https_age_status,
             "summary": f"{https_prefix} {age_note}",
         },
         {
@@ -423,21 +497,110 @@ def analyze_url(url, allow_external_lookups=False):
     ]
 
     reputation_ran = bool(checked)
+    external_ran = []
+    external_cached = []
+    if gsb_state == "completed":
+        external_ran.append("Google Safe Browsing")
+    if phishtank_state == "completed":
+        external_ran.append("PhishTank")
+    if domain_age_state == "completed":
+        external_ran.append("Domain Age / RDAP")
+    elif domain_age_state == "cached":
+        external_cached.append("Domain Age / RDAP")
+    local_ran = ["URL Structure & Lookalike Checks"] + (["Local Threat Feed"] if blocklist_loaded else [])
+    configured_ext = {
+        "safe_browsing": bool(gsb_key),
+        "phishtank": bool(phishtank_key),
+        "rdap": not raw_ip,
+    }
+    provider_results = []
+    for provider, legacy_status, data_sent in (
+        ("safe_browsing", "warning_found" if gsb_hit else gsb_state, "url"),
+        ("phishtank", "warning_found" if phishtank_hit else phishtank_state, "url"),
+        ("rdap", "warning_found" if domain_age_hit else domain_age_state, "domain"),
+    ):
+        normalized_status = {
+            "completed": "ok", "warning_found": "ok", "cached": "ok",
+            "unavailable": "not_configured", "not_run": "skipped_no_consent" if not allow_external_lookups else "not_run",
+        }.get(legacy_status, legacy_status if legacy_status in {"failed", "timed_out", "rate_limited", "quota_exhausted"} else "failed")
+        verdict = "match" if legacy_status == "warning_found" else (
+            "context" if provider == "rdap" and legacy_status in ("completed", "cached") else
+            "no_match" if legacy_status in ("completed", "cached") else "unknown"
+        )
+        provider_results.append(provider_result(
+            provider, normalized_status, verdict=verdict,
+            summary={"safe_browsing": "Google Safe Browsing URL reputation lookup.",
+                     "phishtank": "PhishTank URL reputation lookup.",
+                     "rdap": "Domain registration metadata lookup."}[provider],
+            data_sent=data_sent if allow_external_lookups and configured_ext[provider] else "none",
+            cached=legacy_status == "cached",
+        ))
+    if not allow_external_lookups:
+        ext_summary = (
+            "External lookups were not run because external lookup consent was off. "
+            + ("Local URL heuristics and the local threat feed still ran." if blocklist_loaded
+               else "Local URL heuristics still ran (local threat feed is unavailable).")
+        )
+    elif external_ran or external_cached:
+        parts = []
+        if external_ran:
+            parts.append(f"External providers that ran: {', '.join(external_ran)}.")
+        if external_cached:
+            parts.append(f"Cached provider results used (no request this scan): {', '.join(external_cached)}.")
+        ext_summary = " ".join(parts)
+    else:
+        ext_summary = (
+            "External consent was granted, but no external provider could complete a lookup "
+            "(API keys may be unconfigured, or RDAP/provider requests failed or timed out). "
+            + ("Local URL heuristics and the local threat feed still ran." if blocklist_loaded
+               else "Local URL heuristics still ran.")
+        )
+    prioritized = sorted(
+        found,
+        key=lambda item: (
+            0 if item.get("type") == "known_bad_url" else 1,
+            {"high": 0, "medium": 1, "low": 2}.get(item.get("severity"), 3),
+        ),
+    )
+    heuristics_hit = bool(
+        step_warnings["url_parsing"]
+        or step_warnings["feature_extraction"]
+        or step_warnings["domain_lookalike"]
+        or u.scheme == "http"
+    )
     return {
-        "indicators": found[:4],
+        "indicators": prioritized[:4],
         "error": "; ".join(notes) or None,
         "ran": reputation_ran,
         "sources": checked,
         "pipeline_steps": pipeline_steps,
+        "external_lookups": {
+            "consented": allow_external_lookups,
+            "configured": configured_ext,
+            "ran": external_ran,
+            "cached": external_cached,
+            "local_ran": local_ran,
+            "summary": ext_summary,
+            "provider_results": provider_results,
+            "statuses": {
+                "safe_browsing": "warning_found" if gsb_hit else gsb_state,
+                "phishtank": "warning_found" if phishtank_hit else phishtank_state,
+                "domain_age": "warning_found" if domain_age_hit else domain_age_state,
+            },
+        },
         "source_statuses": {
             "blocklist": "completed" if blocklist_loaded else "unavailable",
             "safe_browsing": gsb_state,
             "phishtank": phishtank_state,
             "domain_age": domain_age_state,
+            "domain_age_cached": domain_age_cached,
             "domain_age_days": domain_age_days,
+            "domain_age_raw_ip": raw_ip,
+            "domain_age_missing_date": rdap_missing_date,
             "blocklist_hit": blocklist_hit,
             "gsb_hit": gsb_hit,
             "phishtank_hit": phishtank_hit,
             "domain_age_hit": domain_age_hit,
+            "heuristics_hit": heuristics_hit,
         },
     }

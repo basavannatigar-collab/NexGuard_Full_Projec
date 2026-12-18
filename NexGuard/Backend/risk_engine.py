@@ -8,11 +8,10 @@ POINTS = {
     "sensitive_permissions": 15,
     "apk_risk": 20,
     "known_bad_url": 100,  # a link found in a threat feed is always CRITICAL
+    "known_malware_hash": 100,  # a consented SHA-256 match in the malware sample source
 }
-ORDER = ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
 
 SOURCE_LABELS = {
-    "clamav_detection": "ClamAV Signature Engine",
     "yara_match": "YARA Pattern Rules",
     "extension_mismatch": "File Structure Analyzer",
     "suspicious_archive": "Archive Safety Analyzer",
@@ -20,12 +19,13 @@ SOURCE_LABELS = {
     "sensitive_permissions": "APK Permission Analyzer",
     "apk_risk": "APK Static Analyzer",
     "known_bad_url": "Threat Feed / Reputation",
+    "known_malware_hash": "MalwareBazaar Hash Reputation",
     "suspicious_url": "URL Heuristic Analyzer",
 }
 
 CONFIDENCE_LABELS = {
-    "clamav_detection": "High",
     "known_bad_url": "High",
+    "known_malware_hash": "High",
     "extension_mismatch": "High",
     "suspicious_archive": "High",
     "office_macro": "Medium",
@@ -40,16 +40,14 @@ def compute_risk(indicators):
     score = sum(POINTS.get(k, 0) for k in {i["type"] for i in indicators})
     level = "LOW" if score <= 30 else "MEDIUM" if score <= 60 else "HIGH" if score <= 80 else "CRITICAL"
     # OUR rule (discuss with guide): any single "high" finding means at least MEDIUM,
-    # and a ClamAV detection means at least HIGH. Without this, one disguised program would still be LOW.
+    # and any high-severity known-malware match must not remain LOW.
     if any(i.get("severity") == "high" for i in indicators) and level == "LOW":
         level = "MEDIUM"
-    if any(i["type"] == "clamav_detection" for i in indicators) and ORDER.index(level) < 2:
-        level = "HIGH"
     if level == "MEDIUM" and score < 31:
         score = 31          # keep the number consistent with the level
     if level == "HIGH" and score < 61:
         score = 61
-    return {"score": score, "level": level}
+    return {"score": min(100, score), "level": level}
 
 
 def build_why_breakdown(indicators, risk=None):
@@ -71,8 +69,6 @@ def build_why_breakdown(indicators, risk=None):
         else:
             contribution = 0
             note = f"Included in {typ.replace('_', ' ')} category (+{base_points} already counted)"
-        if typ == "clamav_detection" and contribution == 0:
-            note = "Elevates overall risk to at least HIGH"
         items.append({
             "type": typ,
             "severity": sev,

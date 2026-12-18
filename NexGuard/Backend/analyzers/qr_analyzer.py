@@ -40,6 +40,15 @@ def _load_image_array(image_bytes):
     """Decode raw image bytes into a BGR numpy array without touching disk paths."""
     if not CV2_AVAILABLE or not image_bytes:
         return None
+    if PIL_AVAILABLE:
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as pil_img:
+                if pil_img.width * pil_img.height > MAX_QR_PIXELS:
+                    return None
+        except Image.DecompressionBombError:
+            return None
+        except Exception:
+            pass
     buf = np.frombuffer(image_bytes, dtype=np.uint8)
     img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
     if img is not None:

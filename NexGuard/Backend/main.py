@@ -23,7 +23,6 @@ HOW IT WORKS
      limits, hashes (SHA-256), and stores results/complaints in SQLite.
   3. Detection engines
        - File checks: magic-byte mismatch, double extension, ZIP/macro checks.
-       - ClamAV     : known-malware signatures (fast "clamd" daemon mode).
        - YARA       : custom pattern rules for suspicious content.
        - Androguard : reads APK metadata, cert fingerprint, and permissions.
        - URL/QR checks: link-shape warnings plus local blocklist (OpenPhish,
@@ -36,31 +35,34 @@ KEY FEATURES
   - SHA-256 duplicate caching and private account scan history (90-day TTL)
   - Honest results: "Could not confirm" when no engine/feed gives an answer
   - Text-only scam complaint intake with private token tracking & editable draft
-  - Self-tests (test_backend.py, test_extra.py, test_improvements.py)
+  - Self-tests (test_backend.py, test_improvements.py)
 
 TECHNOLOGIES
-  Python 3.12, Flask, Waitress, SQLite, ClamAV, YARA (yara-python),
+  Python 3.12, Flask, Waitress, SQLite, YARA (yara-python),
   Androguard, OpenCV, Pillow, HTML / CSS / JavaScript.
 
 LIMITATIONS
   No scan can prove that something is 100% safe; a result shows only what
-  completed checks found. Detection depends on up-to-date ClamAV signatures,
-  YARA rules, and threat lists. Academic prototype, not a full antivirus.
+  completed checks found. Detection depends on the configured YARA rules,
+  optional reputation checks, and threat lists. Academic prototype, not a full antivirus.
 
 FUTURE SCOPE
   Isolated container worker + object storage for public file scanning,
-  automated threat-feed/ClamAV refresh scheduling, and durable cloud Postgres.
+  isolated analysis workers and durable cloud Postgres.
 
 RUN :  python main.py   ->  http://127.0.0.1:8000   (health: /api/health)
 =====================================================================
 """
-import hashlib, hmac, ipaddress, json, os, re, secrets, smtplib, threading, time, uuid
+import hashlib, hmac, ipaddress, json, os, re, secrets, smtplib, threading, time, traceback, uuid
 import socket
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from urllib.parse import urlparse
+from email.utils import formataddr
+from urllib.parse import urlparse, unquote
+from urllib.request import Request as UrlRequest, urlopen
+from urllib.error import HTTPError, URLError
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 def load_env_file():
@@ -75,38 +77,121 @@ def load_env_file():
     except OSError: pass
 load_env_file()
 
+
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
+from werkzeug.datastructures import FileStorage
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from flask.sessions import SecureCookieSessionInterface
-import db
-from risk_engine import build_why_breakdown, compute_risk
-from analyzers import apk_analyzer, clam_scan, qr_analyzer, url_analyzer, yara_scan
-from analyzers.file_analyzer import analyze_file, get_sha256
-from analyzers.url_analyzer import analyze_url
+if __package__:
+    from .analyzers.providers import metadefender
+    from . import db
+    from .risk_engine import build_why_breakdown, compute_risk
+    from .analyzers import apk_analyzer, file_analyzer, file_hash_reputation, qr_analyzer, url_analyzer, yara_scan
+    from .analyzers.file_analyzer import analyze_file, get_sha256
+    from .analyzers.url_analyzer import analyze_url
+else:
+    from analyzers.providers import metadefender
+    import db
+    from risk_engine import build_why_breakdown, compute_risk
+    from analyzers import apk_analyzer, file_analyzer, file_hash_reputation, qr_analyzer, url_analyzer, yara_scan
+    from analyzers.file_analyzer import analyze_file, get_sha256
+    from analyzers.url_analyzer import analyze_url
+
+def smtp_settings():
+    """Gmail SMTP settings. SMTP_APP is a Google App Password, never the normal Gmail password."""
+    user = os.environ.get("SMTP_USER", "").strip()
+    app_password = "".join(os.environ.get("SMTP_APP", "").split())
+    try:
+        port = int(os.environ.get("SMTP_PORT", "587"))
+    except ValueError:
+        port = 587
+    if port <= 0 or port > 65535:
+        port = 587
+    from_name = os.environ.get("MAIL_FROM_NAME", "NexGuard").replace("\r", " ").replace("\n", " ").strip() or "NexGuard"
+    notify_to = os.environ.get("SMTP_NOTIFY_TO", "nexguardworkspace@gmail.com").strip()
+    if "\r" in notify_to or "\n" in notify_to or not re.fullmatch(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", notify_to):
+        notify_to = "nexguardworkspace@gmail.com"
+    return {"user": user, "app_password": app_password, "port": port, "from_name": from_name,
+            "notify_to": notify_to}
+
+def email_provider_settings():
+    provider = os.environ.get("EMAIL_PROVIDER", "" if HOSTED_RUNTIME else "smtp").strip().lower()
+    if provider not in ("smtp", "brevo", "resend"):
+        provider = ""
+    sender = os.environ.get("EMAIL_FROM_ADDRESS", "").strip()
+    smtp = smtp_settings()
+    if provider == "smtp":
+        sender = sender or smtp["user"]
+        configured = bool(smtp["user"] and smtp["app_password"])
+    elif provider == "brevo":
+        configured = bool(os.environ.get("BREVO_API_KEY", "").strip() and sender)
+    elif provider == "resend":
+        configured = bool(os.environ.get("RESEND_API_KEY", "").strip() and sender)
+    else:
+        configured = False
+    return {"provider": provider, "sender": sender, "configured": configured}
 
 def mail_status():
-    user = os.environ.get("SMTP_USER", "").strip()
+    settings = smtp_settings()
+    selected = email_provider_settings()
+    sender = selected["sender"]
+    user = sender
     masked = (user[:1] + "***@" + user.split("@", 1)[1]) if "@" in user else None
-    try: port = int(os.environ.get("SMTP_PORT", "587"))
-    except ValueError: port = 587
-    return {"configured": bool(user and os.environ.get("SMTP_APP", "").strip()), "user": masked,
-            "port": port, "from_name": os.environ.get("MAIL_FROM_NAME", "NexGuard"),
+    return {"configured": selected["configured"], "provider": selected["provider"], "user": masked,
+            "port": settings["port"], "from_name": settings["from_name"],
             "dev_otp_enabled": os.environ.get("MAIL_DEV_OTP", "") == "1"}
-TMP_DIR = os.path.join(BASE, "uploads_tmp")
+HOSTED_RUNTIME = os.environ.get("VERCEL", "").strip().lower() in ("1", "true", "yes", "on")
+TMP_DIR = os.path.join(os.environ.get("TMPDIR", "/tmp"), "nexguard-uploads") if HOSTED_RUNTIME else os.path.join(BASE, "uploads_tmp")
 os.makedirs(TMP_DIR, exist_ok=True)
-for _tmp_entry in os.scandir(TMP_DIR):
-    if _tmp_entry.is_file():
-        try:
-            os.remove(_tmp_entry.path)
-        except OSError:
-            pass
-MAX_MB = max(0, min(int(os.environ.get("NEXGUARD_MAX_UPLOAD_MB", "700")), 700))
-HOSTED_DISABLE_UPLOADS = os.environ.get("NEXGUARD_DISABLE_BINARY_UPLOADS", "").strip().lower() in ("1", "true", "yes", "on")
-PERSISTENCE_MODE = os.environ.get("NEXGUARD_PERSISTENCE_MODE", "sqlite_local").strip().lower() or "sqlite_local"
+if not HOSTED_RUNTIME:
+    for _tmp_entry in os.scandir(TMP_DIR):
+        if _tmp_entry.is_file():
+            try:
+                os.remove(_tmp_entry.path)
+            except OSError:
+                pass
+DEFAULT_MAX_UPLOAD_MB = 4 if HOSTED_RUNTIME else 50
+MAX_UPLOAD_CEILING_MB = 4 if HOSTED_RUNTIME else 100
+QR_MAX_UPLOAD_MB = 15
+UPLOAD_UNIT_BYTES = 1_000_000 if HOSTED_RUNTIME else 1024 * 1024
+MULTIPART_OVERHEAD_BYTES = 256_000 if HOSTED_RUNTIME else 1024 * 1024
+
+
+def _configured_max_upload_mb():
+    raw = os.environ.get("NEXGUARD_MAX_UPLOAD_MB", str(DEFAULT_MAX_UPLOAD_MB)).strip()
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_UPLOAD_MB
+    return max(0, min(parsed, MAX_UPLOAD_CEILING_MB))
+
+
+def max_request_body_bytes(limit_mb=None):
+    mb = MAX_MB if limit_mb is None else max(0, min(int(limit_mb), MAX_UPLOAD_CEILING_MB))
+    if HOSTED_RUNTIME:
+        if HOSTED_DISABLE_UPLOADS or mb <= 0:
+            return 512_000
+        # Vercel limits the full function payload to 4.5 MB. The 4 MB file
+        # allowance is decimal bytes, with bounded multipart overhead below it.
+        return 4_000_000  # full request body, including any multipart overhead
+    if HOSTED_DISABLE_UPLOADS or mb <= 0:
+        return 16 * 1024 * 1024
+    return max(16 * 1024 * 1024, mb * 1024 * 1024 + MULTIPART_OVERHEAD_BYTES)
+
+
+def hosted_file_upload_limit_message(limit_mb=None):
+    limit = MAX_MB if limit_mb is None else max(0, min(int(limit_mb), MAX_UPLOAD_CEILING_MB))
+    return f"This deployment supports files up to {limit} MB. Run NexGuard locally for larger files."
+
+
+MAX_MB = _configured_max_upload_mb()
+# Hosted scans require a configured external scanner and separate file-sharing consent.
+HOSTED_DISABLE_UPLOADS = (HOSTED_RUNTIME and not metadefender.configured()) or os.environ.get("NEXGUARD_DISABLE_BINARY_UPLOADS", "").strip().lower() in ("1", "true", "yes", "on")
+PERSISTENCE_MODE = os.environ.get("NEXGUARD_PERSISTENCE_MODE", "postgres" if db.USE_POSTGRES else "none" if HOSTED_RUNTIME else "sqlite_local").strip().lower() or "sqlite_local"
 DISABLE_COMPLAINTS_STORAGE = os.environ.get("NEXGUARD_DISABLE_COMPLAINTS_STORAGE", "").strip().lower() in ("1", "true", "yes", "on") or PERSISTENCE_MODE == "none"
-DEPLOYMENT_MODE = os.environ.get("NEXGUARD_DEPLOYMENT_MODE", "local_backend").strip() or "local_backend"
+DEPLOYMENT_MODE = os.environ.get("NEXGUARD_DEPLOYMENT_MODE", "vercel_hosted" if HOSTED_RUNTIME else "local_backend").strip() or "local_backend"
 ALLOWED_EXT = set("pdf doc docx xls xlsx ppt pptx txt csv rtf jpg jpeg png gif webp bmp zip rar 7z tar gz iso jar exe msi dll apk mp3 mp4 "
                   "html js py json xml bat cmd scr vbs ps1 docm xlsm pptm".split())
 
@@ -123,7 +208,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE=_samesite_raw,
     SESSION_COOKIE_NAME="nexguard_session",
-    SESSION_COOKIE_SECURE=_secure_cookie,
+    SESSION_COOKIE_SECURE=bool(_secure_cookie or HOSTED_RUNTIME),
 )
 _trust_proxy_hops = max(0, min(int(os.environ.get("NEXGUARD_TRUST_PROXY", "0") or 0), 4))
 if _trust_proxy_hops > 0:
@@ -135,23 +220,96 @@ class RequestAwareSessionInterface(SecureCookieSessionInterface):
         return bool(super().get_cookie_secure(app) or request.is_secure)
 
 app.session_interface = RequestAwareSessionInterface()
-app.config["MAX_CONTENT_LENGTH"] = max(16, MAX_MB) * 1024 * 1024  # Flask rejects oversized uploads itself (HTTP 413)
+app.config["MAX_CONTENT_LENGTH"] = max_request_body_bytes()  # includes bounded multipart overhead (HTTP 413)
 scan_lock = threading.Lock()                                  # only ONE file/APK scan at a time
 RATE_WINDOW_SECONDS = 60
 SCAN_LIMIT_PER_MINUTE = 30
 AUTH_LIMIT_PER_MINUTE = 5
 COMPLAINT_RETENTION_DAYS = max(1, min(int(os.environ.get("NEXGUARD_COMPLAINT_RETENTION_DAYS", "90")), 365))
-DEBUG_ENABLED = os.environ.get("DEBUG", "").strip().lower() in ("1", "true", "yes", "on")
+FEEDBACK_RETENTION_DAYS = max(1, min(int(os.environ.get("NEXGUARD_FEEDBACK_RETENTION_DAYS", "90")), 365))
+_non_local_or_prod = (
+    DEPLOYMENT_MODE != "local_backend"
+    or os.environ.get("VERCEL", "").strip().lower() in ("1", "true", "yes", "on")
+    or any(os.environ.get(name, "").strip().lower() == "production" for name in ("NODE_ENV", "FLASK_ENV"))
+)
+DEBUG_ENABLED = (
+    not _non_local_or_prod
+    and os.environ.get("DEBUG", "").strip().lower() in ("1", "true", "yes", "on")
+)
 MAIL_STATUS = mail_status()
+
+
+def production_configuration_errors(environ=None):
+    """Return names of required production settings that are absent or unsafe."""
+    env = os.environ if environ is None else environ
+    mode = str(env.get("NEXGUARD_DEPLOYMENT_MODE", "local_backend")).strip().lower()
+    prod_flag = lambda value: str(value or "").strip().lower() in ("1", "true", "yes", "on")
+    is_production = (
+        mode in ("prod", "production")
+        or prod_flag(env.get("VERCEL"))
+        or any(str(env.get(name, "")).strip().lower() == "production" for name in ("NODE_ENV", "FLASK_ENV"))
+    )
+    if not is_production:
+        return []
+
+    missing = []
+    if len(str(env.get("SECRET_KEY", "")).strip()) < 32:
+        missing.append("SECRET_KEY (at least 32 characters)")
+    same_site = str(env.get("SESSION_COOKIE_SAMESITE", "Lax")).strip().lower()
+    if not prod_flag(env.get("SESSION_COOKIE_SECURE")) and same_site != "none" and not prod_flag(env.get("VERCEL")):
+        missing.append("SESSION_COOKIE_SECURE=true")
+    if prod_flag(env.get("DEBUG")) or prod_flag(env.get("FLASK_DEBUG")):
+        missing.append("DEBUG=false (development server disabled)")
+
+    is_vercel = prod_flag(env.get("VERCEL"))
+    persistence_mode = str(env.get("NEXGUARD_PERSISTENCE_MODE", "postgres" if is_vercel else "sqlite_local")).strip().lower()
+    persistence_enabled = persistence_mode != "none"
+    complaints_enabled = persistence_enabled and not prod_flag(env.get("NEXGUARD_DISABLE_COMPLAINTS_STORAGE"))
+    admin_token = str(env.get("NEXGUARD_ADMIN_TOKEN", "")).strip()
+    if complaints_enabled and len(admin_token) < 32:
+        missing.append("NEXGUARD_ADMIN_TOKEN (at least 32 characters)")
+
+    provider = str(env.get("EMAIL_PROVIDER", "" if is_vercel else "smtp")).strip().lower()
+    if persistence_enabled and is_vercel and provider == "smtp":
+        missing.append("EMAIL_PROVIDER=brevo or resend (Gmail SMTP is local-only)")
+    elif persistence_enabled and provider == "smtp" and not (str(env.get("SMTP_USER", "")).strip() and str(env.get("SMTP_APP", "")).strip()):
+        missing.append("SMTP_USER/SMTP_APP (local SMTP delivery)")
+    return missing
+
+
+PRODUCTION_CONFIG_ERRORS = production_configuration_errors()
+if PRODUCTION_CONFIG_ERRORS:
+    raise RuntimeError("Production startup refused; configure: " + ", ".join(PRODUCTION_CONFIG_ERRORS))
+
+
+def dev_otp_exposure_allowed(remote_addr=None):
+    """Allow returning reset codes only after explicit opt-in from a loopback client."""
+    deployment_mode = os.environ.get("NEXGUARD_DEPLOYMENT_MODE", "local_backend").strip().lower()
+    if os.environ.get("MAIL_DEV_OTP", "").strip() != "1" or deployment_mode != "local_backend":
+        return False
+    if os.environ.get("VERCEL", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    if any(os.environ.get(name, "").strip().lower() == "production"
+           for name in ("NODE_ENV", "FLASK_ENV")):
+        return False
+    try:
+        return bool(remote_addr and ipaddress.ip_address(remote_addr).is_loopback)
+    except ValueError:
+        return False
+
 if not _secret_from_env:
     app.logger.warning("SECRET_KEY is not set; using an ephemeral key (sessions reset on restart).")
-if DEBUG_ENABLED or MAIL_STATUS["dev_otp_enabled"]:
-    app.logger.warning("Development OTP exposure is enabled (DEBUG or MAIL_DEV_OTP); disable before public deployment.")
-app.logger.warning("Mail: OFF — reset codes will be saved but not emailed. Create Backend/.env with SMTP_USER and SMTP_APP (Gmail App Password)." if not MAIL_STATUS["configured"] else f"Mail: READY ({MAIL_STATUS['user']} via smtp.gmail.com:{MAIL_STATUS['port']})")
-db.init_db()
-db.delete_rows_older_than(days=90)
-db.delete_complaints_older_than(days=COMPLAINT_RETENTION_DAYS)
-db.delete_support_older_than(days=COMPLAINT_RETENTION_DAYS)
+if dev_otp_exposure_allowed("127.0.0.1"):
+    app.logger.warning("Development OTP exposure is enabled by explicit local-only opt-in; never use this configuration publicly.")
+app.logger.warning("Mail: OFF — no configured email provider; OTP delivery is unavailable." if not MAIL_STATUS["configured"] else f"Mail: READY ({MAIL_STATUS['provider']} from {MAIL_STATUS['user']})")
+if not HOSTED_RUNTIME or db.USE_POSTGRES:
+    db.init_db()
+    db.cleanup_pending_registrations()
+    db.cleanup_account_delete_otps()
+    db.delete_rows_older_than(days=90)
+    db.delete_complaints_older_than(days=COMPLAINT_RETENTION_DAYS)
+    db.delete_support_older_than(days=COMPLAINT_RETENTION_DAYS)
+    db.delete_feedback_older_than(days=FEEDBACK_RETENTION_DAYS)
 
 # ---------- website: the same server shows the NexGuard pages (open http://127.0.0.1:8000) ----------
 @app.get("/")
@@ -159,23 +317,55 @@ def home():
     return send_from_directory(WEB_DIR, "index.html")
 
 def backend_capabilities():
-    uploads_enabled = not HOSTED_DISABLE_UPLOADS and MAX_MB > 0
-    complaints_enabled = not DISABLE_COMPLAINTS_STORAGE
+    persistence_ready = db.USE_POSTGRES or not HOSTED_RUNTIME
+    uploads_enabled = persistence_ready and not HOSTED_DISABLE_UPLOADS and MAX_MB > 0
+    complaints_enabled = persistence_ready and not DISABLE_COMPLAINTS_STORAGE
+    url_src = url_analyzer.sources()
     return {
+        "capabilitiesConfirmed": True,
         "mode": DEPLOYMENT_MODE,
         "apiConfigured": True,
         "fileScan": uploads_enabled,
         "apkScan": uploads_enabled,
-        "urlScan": True,
-        "qrScan": True,
-        "qrImageUpload": uploads_enabled,
+        "urlScan": persistence_ready,
+        "qrScan": persistence_ready,
+        "qrImageUpload": not HOSTED_RUNTIME and not HOSTED_DISABLE_UPLOADS,
         "accounts": complaints_enabled,
         "complaintsSubmit": complaints_enabled,
         "complaintsLocalDraft": True,
         "support": complaints_enabled,
         "feedback": complaints_enabled,
         "maxUploadMb": MAX_MB if uploads_enabled else 0,
-        "persistence": "none" if DISABLE_COMPLAINTS_STORAGE else PERSISTENCE_MODE,
+        "maxUploadCeilingMb": MAX_UPLOAD_CEILING_MB,
+        "qrMaxUploadMb": 0 if HOSTED_RUNTIME or HOSTED_DISABLE_UPLOADS else QR_MAX_UPLOAD_MB,
+        "persistence": "postgres" if db.USE_POSTGRES else "none" if HOSTED_RUNTIME else ("none" if DISABLE_COMPLAINTS_STORAGE else PERSISTENCE_MODE),
+        "hostedRuntime": HOSTED_RUNTIME,
+        "externalProviders": {
+            "metadefender": {"configured": metadefender.configured(), "fileSharingRequired": True},
+            "fileHashReputation": {
+                "circlHashlookup": True,
+                "malwareBazaar": bool(file_hash_reputation.malwarebazaar_key()),
+                "dataSent": "sha256_only",
+                "description": "Optional file/APK hash lookups send only SHA-256 after explicit consent; file bytes are not sent.",
+            },
+            "safeBrowsing": {
+                "configured": bool(url_src["safe_browsing"]),
+                "description": "Google Safe Browsing URL reputation lookup (opt-in only).",
+            },
+            "phishtank": {
+                "configured": bool(url_src["phishtank"]),
+                "description": "PhishTank phishing URL reputation lookup (opt-in only).",
+            },
+            "rdap": {
+                "configured": True,
+                "description": "RDAP domain registration age lookup (opt-in only).",
+            },
+            "localBlocklist": {
+                "configured": bool(url_src["blocklist"]),
+                "count": url_src["blocklist_count"],
+                "ageDays": url_src["blocklist_age_days"],
+            },
+        },
     }
 
 
@@ -190,19 +380,47 @@ def config_js():                                           # tells the page to t
     return resp
 
 # ---------- CORS: cross-origin use is opt-in; same-origin app requests need no CORS headers ----------
-_raw_allowed_origin = os.environ.get("ALLOWED_ORIGIN", "").strip().rstrip("/")
-ALLOWED_ORIGIN = _raw_allowed_origin if _raw_allowed_origin.startswith(("http://", "https://")) else ""
+def parse_allowed_origin(raw):
+    text = str(raw or "").strip().rstrip("/")
+    if not text or "*" in text or any(ch.isspace() for ch in text):
+        return ""
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    if parsed.username or parsed.password or parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+ALLOWED_ORIGIN = parse_allowed_origin(os.environ.get("ALLOWED_ORIGIN", ""))
+
 
 @app.after_request
 def add_cors(resp):
-    origin = request.headers.get("Origin")
-    if origin and ALLOWED_ORIGIN and origin.rstrip("/") == ALLOWED_ORIGIN:
-        resp.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
+    origin = request.headers.get("Origin", "")
+    normalized_origin = parse_allowed_origin(origin)
+    allowed_norm = parse_allowed_origin(ALLOWED_ORIGIN)
+    if normalized_origin and allowed_norm and normalized_origin == allowed_norm:
+        resp.headers["Access-Control-Allow-Origin"] = allowed_norm
         resp.headers["Access-Control-Allow-Credentials"] = "true"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Admin-Token"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
         resp.headers.add("Vary", "Origin")
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Admin-Token"
-    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
-    if request.path.startswith(("/api/complaints", "/api/admin", "/api/scans", "/api/me", "/api/login", "/api/register", "/api/auth/")):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=(self)")
+    if resp.mimetype == "text/html":
+        resp.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+        )
+    if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -241,12 +459,25 @@ def _ip_hash():
 @app.before_request
 def apply_rate_limits():
     endpoint = request.endpoint
+    # Signed-cookie sessions are client-side; a missing user row revokes every old cookie.
+    user_id = session.get("user_id")
+    if user_id is not None:
+        if HOSTED_RUNTIME and not db.USE_POSTGRES:
+            session.clear()
+        elif not db.get_user_by_id(user_id):
+            session.clear()
+    if HOSTED_RUNTIME and not db.USE_POSTGRES:
+        if endpoint in ("health", "config_js", "providers_status"):
+            return None
+        return err("The hosted API needs its durable database configured before it can process this request.",
+                   503, error_code="PERSISTENCE_UNAVAILABLE",
+                   next_action="Configure DATABASE_URL for the Vercel backend service.")
     if endpoint in ("scan_file", "scan_apk", "scan_url", "scan_qr"):
         if rate_limit_exceeded("scan", request.remote_addr or "unknown", SCAN_LIMIT_PER_MINUTE):
             return err("Too many scans. Please try again in a minute.", 429,
                        error_code="RATE_LIMITED",
                        next_action="Wait 60 seconds before starting another scan.")
-    elif endpoint in ("register", "login", "forgot_password", "verify_reset_code", "reset_password"):
+    elif endpoint in ("register", "resend_registration", "verify_registration", "login", "forgot_password", "verify_reset_code", "reset_password", "request_account_deletion", "confirm_account_deletion"):
         if rate_limit_exceeded("auth", request.remote_addr or "unknown", AUTH_LIMIT_PER_MINUTE):
             return err("Too many account attempts. Please try again in a minute.", 429,
                        error_code="AUTH_RATE_LIMITED",
@@ -261,6 +492,11 @@ def apply_rate_limits():
             return err("Too many support requests. Please try again in a minute.", 429,
                        error_code="SUPPORT_RATE_LIMITED",
                        next_action="Wait 60 seconds before sending another support message.")
+    elif endpoint == "submit_feedback":
+        if rate_limit_exceeded("feedback", request.remote_addr or "unknown", 15):
+            return err("Too many feedback submissions. Please try again in a minute.", 429,
+                       error_code="FEEDBACK_RATE_LIMITED",
+                       next_action="Wait 60 seconds before sending more feedback.")
     elif endpoint in ("admin_list_complaints", "admin_update_complaint", "admin_list_support"):
         if rate_limit_exceeded("complaint_admin", request.remote_addr or "unknown", 60):
             return err("Too many staff requests. Please try again shortly.", 429,
@@ -268,13 +504,26 @@ def apply_rate_limits():
 
 @app.errorhandler(HTTPException)
 def http_error(e):
-    msg = {400: "Invalid request.", 413: f"This file is too large. The limit is {MAX_MB} MB.", 429: "Too many requests. Please try again shortly."}.get(e.code, "Request could not be completed.")
-    return err(msg, e.code, error_code=f"HTTP_{e.code}")
+    if e.code == 404 and not request.path.startswith("/api/") and os.path.exists(os.path.join(WEB_DIR, "404.html")):
+        return send_from_directory(WEB_DIR, "404.html"), 404
+    limit_mb = QR_MAX_UPLOAD_MB if request.path == "/api/scan/qr" else MAX_MB
+    hosted_file_upload = HOSTED_RUNTIME and request.path in ("/api/scan/file", "/api/scan/apk")
+    upload_error = hosted_file_upload_limit_message() if hosted_file_upload else f"This file is too large. The limit is {limit_mb} MB."
+    msg = {400: "Invalid request.", 413: upload_error, 429: "Too many requests. Please try again shortly."}.get(e.code, "Request could not be completed.")
+    next_act = f"Choose a file of {limit_mb} MB or smaller." if e.code == 413 else None
+    return err(msg, e.code, error_code=f"HTTP_{e.code}", next_action=next_act)
 
 @app.errorhandler(Exception)
 def crash(e):
     diag_id = new_diagnostics_id()
-    app.logger.exception("[%s] Unhandled exception: %s", diag_id, e)
+    frames = traceback.extract_tb(e.__traceback__) if e.__traceback__ else []
+    location = frames[-1] if frames else None
+    # Record a safe code location for operators without logging exception text,
+    # request bodies, OTPs, passwords, or complaint content.
+    app.logger.error("[%s] Unhandled exception (type=%s endpoint=%s location=%s:%s)",
+                     diag_id, type(e).__name__, request.endpoint or "unknown",
+                     os.path.basename(location.filename) if location else "unknown",
+                     location.lineno if location else "unknown")
     return err("Internal server error.", 500, error_code="INTERNAL_SERVER_ERROR",
                next_action="Try again shortly. Share the diagnostics ID with support if this persists.",
                diagnostics_id=diag_id)
@@ -282,66 +531,152 @@ def crash(e):
 # ---------- account routes ----------
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 DUMMY_PASSWORD_HASH = generate_password_hash("not-a-real-user-password")
-RESET_MESSAGE = "If that email exists, a code has been sent"
+RESET_MESSAGE = "A password reset code was sent to your registered email address."
 RESET_CODE_ERROR = "That code is invalid or expired. Request a new code and try again."
 
-def password_reset_email(recipient, otp):
-    """Send the reset code without holding up the request."""
-    smtp_user = os.environ.get("SMTP_USER", "").strip()
-    smtp_app = os.environ.get("SMTP_APP", "").strip()
-    if not smtp_user or not smtp_app: return
+def send_email(recipient, subject, text):
+    """Send one plain-text message through the configured local/hosted provider.
+
+    Logs failure type/status only. Never logs credentials, message body, or OTPs.
+    """
+    settings = smtp_settings()
+    provider = email_provider_settings()
+    if HOSTED_RUNTIME and provider["provider"] == "smtp":
+        app.logger.warning("Mail: Gmail SMTP is disabled in hosted runtime; configure Brevo or Resend.")
+        return False
+    if not provider["configured"]:
+        app.logger.warning("Mail: not configured. Set EMAIL_PROVIDER and its sender credentials.")
+        return False
+    if not isinstance(recipient, str) or not EMAIL_RE.fullmatch(recipient.strip()) or any(ch in str(subject) for ch in "\r\n"):
+        app.logger.warning("Mail: rejected an invalid recipient or subject.")
+        return False
+    from_label = formataddr((settings["from_name"], provider["sender"]))
     try:
+        if provider["provider"] == "brevo":
+            payload = {"sender": {"name": settings["from_name"], "email": provider["sender"]},
+                       "to": [{"email": recipient.strip()}], "subject": subject, "textContent": str(text)}
+            request = UrlRequest("https://api.brevo.com/v3/smtp/email", data=json.dumps(payload).encode("utf-8"),
+                                 headers={"api-key": os.environ["BREVO_API_KEY"].strip(),
+                                          "Content-Type": "application/json"}, method="POST")
+            with urlopen(request, timeout=15) as response:
+                if not 200 <= response.status < 300:
+                    app.logger.warning("Mail: provider=brevo returned HTTP %s.", response.status)
+                    return False
+            return True
+        if provider["provider"] == "resend":
+            payload = {"from": from_label, "to": [recipient.strip()], "subject": subject, "text": str(text)}
+            request = UrlRequest("https://api.resend.com/emails", data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Authorization": "Bearer " + os.environ["RESEND_API_KEY"].strip(),
+                                          "Content-Type": "application/json"}, method="POST")
+            with urlopen(request, timeout=15) as response:
+                if not 200 <= response.status < 300:
+                    app.logger.warning("Mail: provider=resend returned HTTP %s.", response.status)
+                    return False
+            return True
+        if provider["provider"] != "smtp":
+            return False
         message = EmailMessage()
-        message["Subject"] = "Your NexGuard password reset code"
-        message["From"] = smtp_user
-        message["To"] = recipient
-        message.set_content(f"Your NexGuard password reset code is {otp}. It expires in 10 minutes.")
-        with smtplib.SMTP("smtp.gmail.com", int(os.environ.get("SMTP_PORT", "587")), timeout=15) as server:
+        message["Subject"] = subject
+        message["From"] = from_label
+        message["To"] = recipient.strip()
+        message.set_content(text)
+        with smtplib.SMTP("smtp.gmail.com", settings["port"], timeout=15) as server:
+            server.ehlo()
             server.starttls()
-            server.login(smtp_user, smtp_app)
+            server.ehlo()
+            server.login(settings["user"], settings["app_password"])
             server.send_message(message)
+        return True
     except smtplib.SMTPAuthenticationError:
-        app.logger.warning("Mail: Gmail rejected the login. Use a 16-character App Password, not the normal password.")
-    except (socket.timeout, TimeoutError, OSError):
-        app.logger.warning("Mail: connection to smtp.gmail.com:%s timed out. Check firewall or antivirus.", MAIL_STATUS["port"])
+        app.logger.warning("Mail: Gmail rejected the login. Use a 16-character App Password, not the normal Gmail password.")
+    except HTTPError as exc:
+        app.logger.warning("Mail: provider=%s returned HTTP %s.", provider["provider"], exc.code)
+    except (URLError, socket.timeout, TimeoutError, OSError):
+        app.logger.warning("Mail: provider=%s connection failed or timed out.", provider["provider"])
     except smtplib.SMTPException:
-        app.logger.warning("Mail: SMTP could not send the reset message. Check Gmail SMTP settings.")
+        app.logger.warning("Mail: SMTP could not send the message. Check Gmail SMTP settings.")
+    except Exception as exc:
+        app.logger.warning("Mail: unexpected send failure (type=%s).", type(exc).__name__)
+    return False
+
+def _send_notification(kind, record_id, subject, body):
+    """Send a stored-submission copy and report delivery status to its caller."""
+    settings = smtp_settings()
+    if not email_provider_settings()["configured"]:
+        app.logger.warning("Mail notification failed: type=%s record_id=%s reason=not_configured", kind, record_id)
+        return False
+    if not send_email(settings["notify_to"], subject, body):
+        app.logger.warning("Mail notification failed: type=%s record_id=%s", kind, record_id)
+        return False
+    return True
+
+def notify_operator(kind, record_id, subject, body):
+    return _send_notification(kind, record_id, subject, body)
+
+def password_reset_email(recipient, otp):
+    return send_email(
+        recipient,
+        "Your NexGuard password reset code",
+        f"Your NexGuard password reset code is {otp}. It expires in 10 minutes.\n\n"
+        "If you did not ask for this code, you can ignore this email.",
+    )
 
 @app.post("/api/forgot-password")
 def forgot_password():
-    data = request.get_json(silent=True) or {}
-    if not isinstance(data, dict):
-        data = {}
-    email = str(data.get("email", "")).strip().lower()[:254]
+    if PERSISTENCE_MODE == "none":
+        return err("Account persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid account request.")
+    if body_err is not None:
+        return body_err
+    raw_email, ok = _opt_str(data, "email")
+    if not ok or "\x00" in raw_email:
+        return err("Invalid email address.", 400, error_code="INVALID_AUTH_PAYLOAD")
+    email = raw_email.strip().lower()[:254]
+    if rate_limit_exceeded("forgot_ip", request.remote_addr or "unknown", 10, window_seconds=3600):
+        return err("Too many password reset requests from this network. Try again later.", 429, error_code="AUTH_RATE_LIMITED")
+    if not EMAIL_RE.fullmatch(email):
+        return err("Invalid email address.", 400, error_code="INVALID_AUTH_PAYLOAD")
+    user = db.get_user(email)
+    if not user:
+        return err("This Gmail is not registered with NexGuard. Please register first.", 404,
+                   error_code="EMAIL_NOT_REGISTERED")
+    if rate_limit_exceeded("reset_send_email", _email_rate_key(email), 3, window_seconds=3600):
+        return err("Too many password reset codes requested. Try again later.", 429, error_code="AUTH_RATE_LIMITED")
+    if not MAIL_STATUS["configured"] and not dev_otp_exposure_allowed(request.remote_addr):
+        return err("Password reset is unavailable because outbound email is not configured.", 503,
+                   error_code="PASSWORD_RESET_UNAVAILABLE",
+                   next_action="Contact the site administrator to configure email delivery.")
     email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()
-    user = db.get_user(email) if EMAIL_RE.fullmatch(email) else None
     otp = f"{secrets.randbelow(1_000_000):06d}"
     expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds")
     otp_hash = hashlib.sha256(otp.encode("ascii")).hexdigest()
-    allowed = db.create_password_reset_request(email_key, user["id"] if user else None,
-                                               otp_hash if user else hashlib.sha256(secrets.token_bytes(32)).hexdigest(),
-                                               expires_at)
-    if allowed and user:
-        smtp_user = os.environ.get("SMTP_USER", "").strip()
-        smtp_app = os.environ.get("SMTP_APP", "").strip()
-        if MAIL_STATUS["configured"]:
-            threading.Thread(target=password_reset_email, args=(email, otp), daemon=True).start()
-    response = {"message": RESET_MESSAGE}
-    if (DEBUG_ENABLED or MAIL_STATUS["dev_otp_enabled"]) and allowed and user:
+    allowed = db.create_password_reset_request(email_key, user["id"], otp_hash, expires_at)
+    if not allowed:
+        return err("Too many password reset codes requested. Try again later.", 429, error_code="AUTH_RATE_LIMITED")
+    if MAIL_STATUS["configured"] and not password_reset_email(email, otp):
+        db.invalidate_password_resets(email_key)
+        return err("The reset email could not be delivered. Try again later.", 503, error_code="EMAIL_DELIVERY_FAILED")
+    response = {"message": RESET_MESSAGE, "code_sent": True}
+    if dev_otp_exposure_allowed(request.remote_addr) and allowed:
         response["dev_otp"] = otp
     return jsonify(response)
 
 @app.post("/api/verify-reset-code")
 def verify_reset_code():
-    data = request.get_json(silent=True) or {}
-    if not isinstance(data, dict):
-        data = {}
-    email = str(data.get("email", "")).strip().lower()[:254]
-    otp = str(data.get("otp", "")).strip()
+    if PERSISTENCE_MODE == "none":
+        return err("Account persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid verification request.")
+    if body_err is not None:
+        return body_err
+    raw_email, ok_email = _opt_str(data, "email")
+    otp, ok_otp = _opt_str(data, "otp")
+    if not ok_email or not ok_otp or "\x00" in raw_email or "\x00" in otp:
+        return err(RESET_CODE_ERROR, 400)
+    email = raw_email.lower()[:254]
     if not EMAIL_RE.fullmatch(email) or not re.fullmatch(r"\d{6}", otp):
         return err(RESET_CODE_ERROR, 400)
     email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()
-    if rate_limit_exceeded("reset_email", email_key, 5, window_seconds=600):
+    if rate_limit_exceeded("reset_verify_email", email_key, 5, window_seconds=600):
         return err("Too many code attempts for this email. Request a new code later.", 429, error_code="AUTH_RATE_LIMITED")
     otp_hash = hashlib.sha256(otp.encode("ascii")).hexdigest()
     if not db.verify_password_reset(email, email_key, otp_hash):
@@ -350,18 +685,23 @@ def verify_reset_code():
 
 @app.post("/api/reset-password")
 def reset_password():
-    data = request.get_json(silent=True) or {}
-    if not isinstance(data, dict):
-        data = {}
-    email = str(data.get("email", "")).strip().lower()[:254]
-    otp = str(data.get("otp", "")).strip()
+    if PERSISTENCE_MODE == "none":
+        return err("Account persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid password reset request.")
+    if body_err is not None:
+        return body_err
+    raw_email, ok_email = _opt_str(data, "email")
+    otp, ok_otp = _opt_str(data, "otp")
+    if not ok_email or not ok_otp or "\x00" in raw_email or "\x00" in otp:
+        return err(RESET_CODE_ERROR, 400)
+    email = raw_email.lower()[:254]
     password = data.get("new_password", "")
-    if not isinstance(password, str) or len(password) < 8 or len(password) > 256:
+    if not isinstance(password, str) or "\x00" in password or len(password) < 8 or len(password) > 256:
         return err("Your new password must be between 8 and 256 characters.", 400)
     if not EMAIL_RE.fullmatch(email) or not re.fullmatch(r"\d{6}", otp):
         return err(RESET_CODE_ERROR, 400)
     email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()
-    if rate_limit_exceeded("reset_email", email_key, 5, window_seconds=600):
+    if rate_limit_exceeded("reset_verify_email", email_key, 5, window_seconds=600):
         return err("Too many code attempts for this email. Request a new code later.", 429, error_code="AUTH_RATE_LIMITED")
     otp_hash = hashlib.sha256(otp.encode("ascii")).hexdigest()
     if not db.reset_password(email, email_key, otp_hash, generate_password_hash(password)):
@@ -369,42 +709,179 @@ def reset_password():
     session.clear()
     return jsonify(message="Password updated. Please log in.")
 
+REGISTRATION_MESSAGE = "Verification code sent. Enter it to finish creating your account."
+USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{2,31}$")
+RESERVED_USERNAMES = {"admin", "support", "root", "nexguard", "system", "help", "api", "null", "undefined"}
+
+def _email_rate_key(email):
+    return hashlib.sha256(email.lower().encode("utf-8")).hexdigest()
+
+def _new_otp():
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    return code, hashlib.sha256(code.encode("ascii")).hexdigest(), (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds")
+
+def _send_registration_code(email, code):
+    return send_email(email, "Your NexGuard registration code",
+                      f"Your NexGuard registration code is {code}. It expires in 10 minutes.\n\n"
+                      "If you did not request this code, you can ignore this email.")
+
 @app.post("/api/register")
 @app.post("/api/auth/register")
 def register():
     if PERSISTENCE_MODE == "none":
         return err("Account persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
-    data = request.get_json(silent=True) or {}
-    if not isinstance(data, dict):
-        data = {}
-    email = str(data.get("email", "")).strip().lower()
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid registration request.")
+    if body_err is not None: return body_err
+    raw_email, ok_email = _opt_str(data, "email")
+    raw_username, ok_username = _opt_str(data, "username")
     password = data.get("password", "")
-    if not isinstance(password, str) or not EMAIL_RE.fullmatch(email) or len(email) > 254 or len(password) < 8 or len(password) > 256:
-        return err("Enter a valid email and a password between 8 and 256 characters.", 400)
-    if not db.create_user(email, generate_password_hash(password)):
-        return err("An account with this email already exists. Please sign in.", 409)
-    return jsonify(message="Registration successful.", email=email), 201
+    email = raw_email.strip().lower()
+    username = raw_username.strip().lower() if ok_username else ""
+    if (not ok_email or not ok_username or "\x00" in raw_email or "\x00" in raw_username or not USERNAME_RE.fullmatch(raw_username)
+            or username in RESERVED_USERNAMES or "@" in raw_username or not isinstance(password, str) or "\x00" in password
+            or not EMAIL_RE.fullmatch(email) or len(email) > 254 or len(password) < 8 or len(password) > 256):
+        return err("Enter a valid username, email, and password between 8 and 256 characters.", 400)
+    email_key = _email_rate_key(email)
+    if rate_limit_exceeded("registration_email", email_key, 3, window_seconds=600):
+        return err("Too many registration codes requested. Try again later.", 429, error_code="AUTH_RATE_LIMITED")
+    if db.get_user(email):
+        return err("This Gmail is already registered. Please log in or reset your password.", 409,
+                   error_code="EMAIL_ALREADY_REGISTERED")
+    if db.username_taken(username, for_email=email):
+        return err("This username is already taken.", 409, error_code="USERNAME_TAKEN")
+    if not MAIL_STATUS["configured"]:
+        return err("Email is not configured. Registration code delivery is unavailable.", 503,
+                   error_code="EMAIL_NOT_CONFIGURED", next_action="Ask the site operator to configure SMTP_USER and SMTP_APP.")
+    code, otp_hash, expires = _new_otp()
+    pending_id = db.create_pending_registration(email, username, generate_password_hash(password), otp_hash, expires)
+    if not _send_registration_code(email, code):
+        db.discard_pending_registration(pending_id)
+        return err("We could not deliver the registration email, so no usable code was created. Check the address and try again later.",
+                   503, error_code="EMAIL_DELIVERY_FAILED")
+    return jsonify(message=REGISTRATION_MESSAGE, code_sent=True)
+
+@app.post("/api/register/resend")
+@app.post("/api/auth/register/resend")
+def resend_registration():
+    if PERSISTENCE_MODE == "none":
+        return err("Account persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
+    if not MAIL_STATUS["configured"]:
+        return err("Email is not configured. Registration code delivery is unavailable.", 503, error_code="EMAIL_NOT_CONFIGURED")
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid registration request.")
+    if body_err is not None: return body_err
+    raw_email, ok = _opt_str(data, "email")
+    email = raw_email.lower() if ok and "\x00" not in raw_email else ""
+    if not EMAIL_RE.fullmatch(email) or len(email) > 254:
+        return jsonify(message=REGISTRATION_MESSAGE)
+    email_key = _email_rate_key(email)
+    if rate_limit_exceeded("registration_email", email_key, 3, window_seconds=600):
+        return err("Too many registration codes requested. Try again later.", 429, error_code="AUTH_RATE_LIMITED")
+    if db.get_user(email):
+        return err("This Gmail is already registered. Please log in or reset your password.", 409,
+                   error_code="EMAIL_ALREADY_REGISTERED")
+    pending = db.pending_registration(email)
+    if not pending or pending["used"]:
+        return err("No pending registration was found. Start registration again.", 404, error_code="PENDING_REGISTRATION_NOT_FOUND")
+    code, otp_hash, expires = _new_otp()
+    pending_id = db.create_pending_registration(email, pending["username"], pending["password_hash"], otp_hash, expires)
+    if not _send_registration_code(email, code):
+        db.discard_pending_registration(pending_id)
+        return err("We could not deliver the registration email, so the previous code is no longer valid. Try again later.",
+                   503, error_code="EMAIL_DELIVERY_FAILED")
+    return jsonify(message=REGISTRATION_MESSAGE, code_sent=True)
+
+@app.post("/api/register/verify")
+@app.post("/api/auth/register/verify")
+def verify_registration():
+    if PERSISTENCE_MODE == "none":
+        return err("Account persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
+    if not MAIL_STATUS["configured"]:
+        return err("Email is not configured. Registration verification is unavailable.", 503, error_code="EMAIL_NOT_CONFIGURED")
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid registration verification request.")
+    if body_err is not None: return body_err
+    raw_email, ok_email = _opt_str(data, "email")
+    code, ok_code = _opt_str(data, "otp")
+    email = raw_email.lower() if ok_email and "\x00" not in raw_email else ""
+    if not ok_email or not ok_code or not EMAIL_RE.fullmatch(email) or len(email) > 254 or not re.fullmatch(r"\d{6}", code):
+        return err("That code is invalid or expired. Request a new code and try again.", 400, error_code="INVALID_REGISTRATION_CODE")
+    if rate_limit_exceeded("registration_check", _email_rate_key(email), 5, window_seconds=600):
+        return err("Too many code attempts for this email. Request a new code later.", 429, error_code="AUTH_RATE_LIMITED")
+    otp_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+    if not db.verify_pending_registration(email, otp_hash):
+        return err("That code is invalid or expired. Request a new code and try again.", 400, error_code="INVALID_REGISTRATION_CODE")
+    user = db.get_user(email)
+    session.clear(); session.permanent = True; session["user_id"] = user["id"]
+    return jsonify(message="Registration verified. You are signed in.", email=email, username=user["username"]), 201
+
+@app.post("/api/account/delete/request")
+def request_account_deletion():
+    user_id = session.get("user_id")
+    user = db.get_user_by_id(user_id) if user_id is not None else None
+    if not user: return err("Sign in to request account deletion.", 401, error_code="AUTH_REQUIRED")
+    if not MAIL_STATUS["configured"]:
+        return err("Email is not configured. Account deletion verification is unavailable.", 503, error_code="EMAIL_NOT_CONFIGURED")
+    email_key = _email_rate_key(user["email"])
+    if rate_limit_exceeded("account_delete_send", email_key, 3, window_seconds=600):
+        return err("Too many deletion codes requested. Try again later.", 429, error_code="AUTH_RATE_LIMITED")
+    code, otp_hash, expires = _new_otp()
+    challenge_id = db.create_account_delete_otp(user_id, otp_hash, expires)
+    sent = send_email(user["email"], "Confirm deleting your NexGuard account",
+                      f"Your NexGuard account deletion code is {code}. It expires in 10 minutes.\n\n"
+                      "If you did not request deletion, ignore this email. Your account will remain unchanged.")
+    if not sent:
+        db.discard_account_delete_otp(challenge_id)
+        return err("Email could not be sent. Your account was not deleted; try again later.", 503, error_code="EMAIL_DELIVERY_FAILED")
+    return jsonify(message="A deletion code was sent to the email address on your account.")
+
+@app.post("/api/account/delete/confirm")
+def confirm_account_deletion():
+    user_id = session.get("user_id")
+    if user_id is None or not db.get_user_by_id(user_id):
+        session.clear()
+        return err("Sign in to request account deletion.", 401, error_code="AUTH_REQUIRED")
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid account deletion request.")
+    if body_err is not None: return body_err
+    code, ok = _opt_str(data, "otp")
+    if not ok or not re.fullmatch(r"\d{6}", code):
+        return err("That code is invalid or expired. Request a new code and try again.", 400, error_code="INVALID_DELETE_CODE")
+    user = db.get_user_by_id(user_id)
+    if rate_limit_exceeded("account_delete_check", _email_rate_key(user["email"]), 5, window_seconds=600):
+        return err("Too many code attempts. Request a new code later.", 429, error_code="AUTH_RATE_LIMITED")
+    otp_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+    if not db.delete_account_with_otp(user_id, otp_hash):
+        return err("That code is invalid or expired. Request a new code and try again.", 400, error_code="INVALID_DELETE_CODE")
+    session.clear()
+    return jsonify(message="Your account and account-linked data were deleted.")
 
 @app.post("/api/login")
 @app.post("/api/auth/login")
 def login():
     if PERSISTENCE_MODE == "none":
         return err("Account persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
-    data = request.get_json(silent=True) or {}
-    if not isinstance(data, dict):
-        data = {}
-    email = str(data.get("email", "")).strip().lower()
+    data, body_err = _read_bounded_json(8 * 1024, "AUTH_TOO_LARGE", "INVALID_AUTH_PAYLOAD", "Invalid login request.")
+    if body_err is not None:
+        return body_err
+    raw_identifier, ok_identifier = _opt_str(data, "identifier" if "identifier" in data else "email")
     password = data.get("password", "")
-    bounded_pw = isinstance(password, str) and len(password) <= 256
-    user = db.get_user(email) if bounded_pw and email else None
+    identifier = raw_identifier.strip().lower()[:254] if ok_identifier and "\x00" not in raw_identifier else ""
+    is_email = "@" in identifier
+    login_key = ("email:" if is_email else "username:") + identifier if identifier else ""
+    email_key = hashlib.sha256(login_key.encode("utf-8")).hexdigest() if login_key else ""
+    if email_key and db.rate_limit_is_blocked("login_email_fail", email_key, 10, window_seconds=600):
+        return err("Too many failed login attempts for this account. Please try again later.", 429,
+                   error_code="AUTH_RATE_LIMITED")
+    bounded_pw = isinstance(password, str) and "\x00" not in password and len(password) <= 256
+    user = (db.get_user(identifier) if is_email else db.get_user_by_username(identifier)) if bounded_pw and identifier else None
     password_hash = user["password_hash"] if user else DUMMY_PASSWORD_HASH
     valid = bounded_pw and check_password_hash(password_hash, password)
     if not user or not valid:
-        return err("Wrong email or password", 401)
+        if email_key:
+            db.record_rate_limit_hit("login_email_fail", email_key, window_seconds=600)
+        return err("Wrong email/username or password", 401)
     session.clear()
     session.permanent = True
     session["user_id"] = user["id"]
-    return jsonify(message="Login successful.", email=user["email"])
+    return jsonify(message="Login successful.", email=user["email"], username=user["username"])
 
 @app.post("/api/support")
 def support():
@@ -413,6 +890,9 @@ def support():
     data, body_err = _read_bounded_json(16 * 1024, "SUPPORT_TOO_LARGE", "INVALID_SUPPORT", "Invalid support request.")
     if body_err is not None:
         return body_err
+    honeypot, ok = _opt_str(data, "website")
+    if not ok or "\x00" in honeypot or len(honeypot) > 120 or honeypot:
+        return err("Support request could not be processed.", 400, error_code="INVALID_SUPPORT")
     fields = {}
     for field in ("name", "email", "topic", "message"):
         val, ok = _opt_str(data, field)
@@ -431,8 +911,36 @@ def support():
         return err("Choose a valid support topic.", 400)
     if len(message) < 10 or len(message) > 1500:
         return err("Your message must be between 10 and 1500 characters.", 400)
-    message_id = db.add_support_message(name, email, topic, message)
-    return jsonify(message="Your support request was saved.", message_id=message_id), 201
+    if _contains_sensitive_secret(name, topic, message):
+        return err(
+            "Do not enter passwords, PINs, OTPs, CVVs, or card numbers in support messages.",
+            400,
+            error_code="SUPPORT_SENSITIVE_DATA_BLOCKED",
+            next_action="Remove any sensitive credentials before sending your message.",
+        )
+    scan_id, ok_scan = _opt_str(data, "scan_id")
+    if not ok_scan or "\x00" in scan_id or len(scan_id) > 32:
+        return err("Choose a valid saved scan or leave it unattached.", 400, error_code="INVALID_SUPPORT_SCAN")
+    scan_facts = None
+    if scan_id:
+        scan_facts = _build_scan_facts(scan_id, session.get("user_id"))
+        if not scan_facts:
+            return err("The selected scan is not available in your account. Sign in to attach a saved scan.", 404,
+                       error_code="SUPPORT_SCAN_NOT_FOUND")
+    message_id = db.add_support_message(name, email, topic, message,
+                                        scan_facts["scan_id"] if scan_facts else None, scan_facts)
+    created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    scan_note = (f"\nAttached NexGuard scan: {scan_facts['scan_id']}\nTarget type: {scan_facts['target_type']}\n"
+                 f"Recorded verdict: {scan_facts['status']}\nRisk level: {scan_facts['risk_level']}\n"
+                 "These scan fields are NexGuard records; the message remains user-provided.") if scan_facts else "\nAttached NexGuard scan: None"
+    email_sent = notify_operator("support", message_id, "NexGuard support request",
+                    f"Support message ID: {message_id}\nTime: {created}\nName: {name}\nUser email: {email}\n"
+                    f"Topic: {topic}{scan_note}\n\nMessage:\n{message}")
+    response_message = ("Your support request was received and saved; an email copy was sent to the NexGuard team."
+                        if email_sent else "Your support request was received and saved, but its email copy could not be sent. Please contact the operator directly if it needs prompt attention.")
+    return jsonify(message=response_message, message_id=message_id,
+                   email_delivery="sent" if email_sent else "failed",
+                   attached_scan=scan_facts), 201
 
 
 COMPLAINT_GUIDANCE = {
@@ -844,7 +1352,19 @@ def create_complaint():
                         scan_facts=scan_facts,
                         draft_text=edited_draft or None)
     row = db.get_complaint_for_tracking(reference, token_hash)
-    return jsonify(message="Your private draft record was saved. Save the tracking code; it is shown only once.",
+    if row:
+        notification = (
+            f"Complaint reference: {reference}\nTime: {row['created_at']}\nCategory: {category}\n"
+            f"Incident date: {incident_date or 'Not provided'}\nContact email: {contact_email or 'Not provided'}\n"
+            f"Loss amount: {loss_amount or 'Not provided'}\nSuspect identifier: {suspect_identifier}\n"
+            f"Description:\n{description}\n\nEvidence notes:\n{evidence_notes or 'None provided'}\n"
+            f"\nScan ID: {scan_facts['scan_id'] if scan_facts else 'Not provided'}"
+        )
+    email_sent = notify_operator("complaint", row["id"], "NexGuard complaint received", notification) if row else False
+    response_message = ("Your report was saved and an email copy was sent to the NexGuard team. Save your private tracking code; it is shown only once."
+                        if email_sent else "Your report was saved, but the team email copy could not be sent. Save your private tracking code; it is shown only once.")
+    return jsonify(message=response_message,
+                   email_delivery="sent" if email_sent else "failed",
                    tracking_token=tracking_token, complaint=public_complaint(row)), 201
 
 
@@ -901,7 +1421,11 @@ def delete_complaint():
 def admin_complaints_authorized():
     expected = os.environ.get("NEXGUARD_ADMIN_TOKEN", "").strip()
     supplied = request.headers.get("X-Admin-Token", "")
-    return bool(len(expected) >= 16 and supplied and hmac.compare_digest(expected, supplied))
+    return bool(
+        len(expected) >= 16
+        and supplied
+        and hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8"))
+    )
 
 
 def _admin_actor():
@@ -925,6 +1449,8 @@ def _require_admin(route_name):
 
 @app.get("/api/admin/complaints")
 def admin_list_complaints():
+    if DISABLE_COMPLAINTS_STORAGE:
+        return err("Complaint persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
     denied = _require_admin("list_complaints")
     if denied is not None:
         return denied
@@ -944,6 +1470,8 @@ def admin_list_complaints():
 
 @app.patch("/api/admin/complaints/<complaint_ref>")
 def admin_update_complaint(complaint_ref):
+    if DISABLE_COMPLAINTS_STORAGE:
+        return err("Complaint persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
     denied = _require_admin("update_complaint")
     if denied is not None:
         return denied
@@ -975,6 +1503,8 @@ def admin_update_complaint(complaint_ref):
 
 @app.get("/api/admin/support")
 def admin_list_support():
+    if DISABLE_COMPLAINTS_STORAGE:
+        return err("Support message persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
     denied = _require_admin("list_support")
     if denied is not None:
         return denied
@@ -983,7 +1513,8 @@ def admin_list_support():
     db.log_admin_action("list_support", "support_messages", _admin_actor(), f"returned {len(rows)} rows")
     return jsonify(messages=[
         {"id": r["id"], "name": r["name"], "email": r["email"], "topic": r["topic"],
-         "message": r["message"], "created_at": r["created_at"]}
+         "message": r["message"], "created_at": r["created_at"], "scan_id": r["scan_id"],
+         "scan_facts": json.loads(r["scan_facts_json"]) if r["scan_facts_json"] else None}
         for r in rows
     ])
 
@@ -1002,16 +1533,17 @@ def me():
     if not user:
         session.clear()
         return jsonify(user=None)
-    return jsonify(user={"id": user["id"], "email": user["email"]})
+    return jsonify(user={"id": user["id"], "email": user["email"], "username": user["username"]})
 
 # ---------- decision logic ----------
-FILE_CACHE_HOURS = int(os.environ.get("FILE_CACHE_HOURS", "168"))   # re-scan same file after 7 days (new signatures)
+FILE_CACHE_HOURS = int(os.environ.get("FILE_CACHE_HOURS", "168"))   # re-scan same local file after 7 days (new signatures)
+FILE_EXTERNAL_CACHE_HOURS = int(os.environ.get("FILE_EXTERNAL_CACHE_HOURS", "24"))
 URL_CACHE_HOURS = int(os.environ.get("URL_CACHE_HOURS", "24"))      # link reputation changes fast
-BAD_TYPES = ("clamav_detection", "known_bad_url")
+BAD_TYPES = ("known_bad_url", "known_malware_hash")
 
 
 def _coverage_summary(engines):
-    completed = sum(1 for e in engines if e["status"] in ("completed", "warning_found"))
+    completed = sum(1 for e in engines if e["status"] in ("completed", "warning_found", "cached"))
     total = len(engines)
     partial = completed < total
     return {
@@ -1036,10 +1568,32 @@ def _url_coverage(url_result):
     if phishtank_status == "completed" and src.get("phishtank_hit"):
         phishtank_status = "warning_found"
     age_status = src.get("domain_age", "unavailable")
-    if age_status == "completed" and src.get("domain_age_hit"):
+    age_cached = bool(src.get("domain_age_cached"))
+    if age_status in ("completed", "cached") and src.get("domain_age_hit"):
         age_status = "warning_found"
-    heuristics_hit = any(i.get("type") == "suspicious_url" and i.get("source") != "RDAP Domain Registration" for i in indicators)
+    heuristics_hit = bool(src["heuristics_hit"]) if "heuristics_hit" in src else any(
+        i.get("type") == "suspicious_url" and i.get("source") != "RDAP Domain Registration" for i in indicators
+    )
     age_days = src.get("domain_age_days")
+    ext_config = (url_result or {}).get("external_lookups", {}).get("configured", {})
+    safe_browsing_detail = {
+        "warning_found": "Google Safe Browsing reported a threat match.",
+        "completed": "Checked Google Safe Browsing API with no match.",
+        "timed_out": "Google Safe Browsing request timed out.",
+        "failed": "Google Safe Browsing request failed or was rate-limited.",
+        "not_run": "Not run because external lookup consent was off.",
+    }.get(gsb_status, "Google Safe Browsing API key is not configured.")
+    if gsb_status == "not_run" and not ext_config.get("safe_browsing"):
+        safe_browsing_detail += " The provider is not configured."
+    phishtank_detail = {
+        "warning_found": "PhishTank marked this URL as verified phishing.",
+        "completed": "Checked the PhishTank URL reputation API with no match.",
+        "timed_out": "PhishTank lookup timed out.",
+        "failed": "PhishTank lookup failed or was rate-limited.",
+        "not_run": "Not run because external lookup consent was off.",
+    }.get(phishtank_status, "PhishTank API key is not configured.")
+    if phishtank_status == "not_run" and not ext_config.get("phishtank"):
+        phishtank_detail += " The provider is not configured."
     engines = [
         {
             "id": "url_heuristics",
@@ -1063,39 +1617,34 @@ def _url_coverage(url_result):
             "name": "Google Safe Browsing",
             "scope": "external",
             "status": gsb_status,
-            "detail": {
-                "warning_found": "Google Safe Browsing reported a threat match.",
-                "completed": "Checked Google Safe Browsing API with no match.",
-                "timed_out": "Google Safe Browsing request timed out.",
-                "failed": "Google Safe Browsing request failed.",
-                "not_run": "Configured, but the user did not consent to share this URL with Google.",
-            }.get(gsb_status, "Google Safe Browsing API key is not configured."),
+            "detail": safe_browsing_detail,
         },
         {
             "id": "phishtank",
             "name": "PhishTank",
             "scope": "external",
             "status": phishtank_status,
-            "detail": {
-                "warning_found": "PhishTank marked this URL as verified phishing.",
-                "completed": "Checked the PhishTank URL reputation API with no match.",
-                "timed_out": "PhishTank lookup timed out.",
-                "failed": "PhishTank lookup failed or rate-limited.",
-                "not_run": "Configured, but the user did not consent to share this URL with PhishTank.",
-            }.get(phishtank_status, "PhishTank API key is not configured."),
+            "detail": phishtank_detail,
         },
         {
             "id": "domain_age",
             "name": "Domain Age / RDAP",
             "scope": "external",
             "status": age_status,
-            "detail": {
-                "warning_found": f"Registered {age_days} day(s) ago (newly created domain).",
-                "completed": f"Domain registered {age_days} day(s) ago via RDAP.",
-                "not_run": "Not run unless the user opts in to external lookups.",
-                "timed_out": "RDAP domain-age lookup timed out.",
-                "failed": "RDAP domain-age lookup failed.",
-            }.get(age_status, "Domain-age lookup unavailable or not applicable to raw IP addresses."),
+            "detail": (
+                "Domain-age lookup is not applicable to raw IP addresses."
+                if age_status == "unavailable" and src.get("domain_age_raw_ip")
+                else "RDAP record returned no domain registration date."
+                if age_status == "unavailable" and src.get("domain_age_missing_date")
+                else {
+                    "warning_found": f"Registered {age_days} day(s) ago (newly created domain)." + (" Cached RDAP result; no request was made for this scan." if age_cached else ""),
+                    "completed": f"Domain registered {age_days} day(s) ago via RDAP.",
+                    "cached": f"Using cached RDAP registration data ({age_days} day(s)); no request was made for this scan.",
+                    "not_run": "Not run because external lookup consent was off.",
+                    "timed_out": "RDAP domain-age lookup timed out.",
+                    "failed": "RDAP domain-age lookup failed.",
+                }.get(age_status, "Domain-age lookup is unavailable.")
+            ),
         },
     ]
     return _coverage_summary(engines)
@@ -1105,16 +1654,35 @@ def _inconclusive_details(kind, errors, engines, url_result=None):
     timed_out = [e["name"] for e in engines if e["status"] == "timed_out"]
     unavailable = [e["name"] for e in engines if e["status"] == "unavailable"]
     failed = [e["name"] for e in engines if e["status"] == "failed"]
+    not_run = [e["name"] for e in engines if e["status"] == "not_run"]
 
     if kind == "URL":
         src = (url_result or {}).get("source_statuses", {})
-        if src.get("safe_browsing") == "timed_out" and src.get("blocklist") != "completed":
+        ext_timed_out = [
+            label for key, label in (("safe_browsing", "Google Safe Browsing"), ("phishtank", "PhishTank"))
+            if src.get(key) == "timed_out"
+        ]
+        ext_failed = [
+            label for key, label in (("safe_browsing", "Google Safe Browsing"), ("phishtank", "PhishTank"))
+            if src.get(key) == "failed"
+        ]
+        if ext_timed_out and src.get("blocklist") != "completed":
             return (
                 "ENGINE_TIMEOUT",
-                "Google Safe Browsing timed out and the local threat feed is unavailable.",
+                f"{', '.join(ext_timed_out)} timed out and the local threat feed is unavailable.",
                 [
                     "Run feeds/update_feeds.py to enable fast offline threat-feed checks.",
                     "Try scanning the link again in a few moments.",
+                    "Do not open or enter credentials on this link until a threat feed completes.",
+                ],
+            )
+        if ext_failed and src.get("blocklist") != "completed":
+            return (
+                "SCAN_ENGINE_ERROR",
+                f"{', '.join(ext_failed)} failed or rate-limited and the local threat feed is unavailable.",
+                [
+                    "Run feeds/update_feeds.py to enable fast offline threat-feed checks.",
+                    "Wait briefly and retry, or check provider credentials and rate limits.",
                     "Do not open or enter credentials on this link until a threat feed completes.",
                 ],
             )
@@ -1142,7 +1710,7 @@ def _inconclusive_details(kind, errors, engines, url_result=None):
             "ENGINE_TIMEOUT",
             f"Timed out: {', '.join(timed_out)} did not finish in time.",
             [
-                "Retry the scan; if using clamscan.exe, start clamd for sub-second scans.",
+                "Retry the scan after the scanner is available.",
                 "Do not open or execute this file until the timed-out engine completes.",
             ],
         )
@@ -1151,34 +1719,51 @@ def _inconclusive_details(kind, errors, engines, url_result=None):
             "SCAN_ENGINE_ERROR",
             f"Engine error in {', '.join(failed) if failed else 'scanner'}. Please try again.",
             [
-                "Verify ClamAV (clamd/clamscan) and YARA rules are healthy on /api/health.",
+                "Check YARA availability and scan diagnostics on /api/health.",
                 "Treat the file as untrusted until a clean, complete scan finishes.",
+            ],
+        )
+    deep_not_run = [e["name"] for e in engines
+                    if e.get("id") in ("yara", "apk_permissions") and e.get("status") == "not_run"]
+    if deep_not_run:
+        return (
+            "ARCHIVE_SAFETY_LIMIT",
+            f"Deep scanning ({', '.join(deep_not_run)}) was skipped because bounded archive safety limits were exceeded.",
+            [
+                "Review the bounded archive warnings; do not extract or run this archive automatically.",
+                "Treat containers exceeding safe size, ratio, or entry-count limits as untrusted.",
             ],
         )
     return (
         "ENGINE_UNAVAILABLE",
-        f"Missing: {', '.join(unavailable) if unavailable else 'ClamAV scan'}.",
+        f"Missing: {', '.join(unavailable or not_run or ['a completed malware check'])}.",
         [
-            "Start ClamAV (clamd) or install clamscan.exe so signature scanning can run.",
-            "Do not open or install this item until a signature engine confirms the result.",
+            "Install the project requirements so the configured YARA rules can run, or retry later.",
+            "Treat the item as untrusted; a completed limited ruleset still cannot prove safety.",
         ],
     )
 
 
 def decide(indicators, errors, engine_ready, kind, engines=None, url_result=None):
-    """engine_ready = a REAL engine (ClamAV for files, a blocklist/Safe Browsing for links) finished its check."""
+    """engine_ready means at least one relevant detection check completed successfully."""
     risk = compute_risk(indicators)
     engines = engines or []
-    partial = any(e["status"] not in ("completed", "warning_found") for e in engines)
+    partial = any(e["status"] not in ("completed", "warning_found", "cached") for e in engines)
     if any(i["type"] in BAD_TYPES for i in indicators):
         next_actions = [
             "Do not open, install, or visit this item.",
             "Delete or quarantine it and warn anyone who sent it if they may be compromised.",
         ]
         return "threat_detected", risk["level"], risk["score"], None, None, next_actions
+    if indicators and kind != "URL":
+        reason, note, next_actions = _inconclusive_details(kind, errors, engines, url_result)
+        return "warnings_found", risk["level"], risk["score"], f"Warning signs found ({note}) Do not treat this item as safe.", reason, next_actions
+    if indicators and kind == "URL":
+        reason, note, next_actions = _inconclusive_details(kind, errors, engines, url_result)
+        return "inconclusive", risk["level"], risk["score"], f"Warning signs found, but reputation feeds did not run ({note})", reason, next_actions
     if engine_ready:
         if partial:
-            unavailable = [e["name"] for e in engines if e["status"] not in ("completed", "warning_found")]
+            unavailable = [e["name"] for e in engines if e["status"] not in ("completed", "warning_found", "cached")]
             note = f"Partial scan: {', '.join(unavailable)} did not run. 'No threat detected' does not prove this item is safe."
             next_actions = [
                 "Review the scan coverage panel to see which checks were skipped or unavailable.",
@@ -1187,15 +1772,9 @@ def decide(indicators, errors, engine_ready, kind, engines=None, url_result=None
         else:
             note = None
             next_actions = [
-                "Open items only from trusted sources and keep local antivirus active.",
+                "Open items only from trusted sources; NexGuard checks do not replace device security software.",
             ]
         return "no_detection", risk["level"], risk["score"], note, None, next_actions
-    if indicators and kind != "URL":
-        reason, note, next_actions = _inconclusive_details(kind, errors, engines, url_result)
-        return "warnings_found", risk["level"], risk["score"], f"Warning signs found ({note}) Do not treat this item as safe.", reason, next_actions
-    if indicators and kind == "URL":
-        reason, note, next_actions = _inconclusive_details(kind, errors, engines, url_result)
-        return "inconclusive", risk["level"], risk["score"], f"Warning signs found, but reputation feeds did not run ({note})", reason, next_actions
     if errors and not indicators and kind != "URL":
         reason, note, next_actions = _inconclusive_details(kind, errors, engines, url_result)
         return "scan_error", "UNDETERMINED", None, note, reason, next_actions
@@ -1213,28 +1792,30 @@ def run_engines(path, name, sha, kind):
     parts = [file_part]
     apk_part = None
     if stop_deep_scan:
-        clam = {"indicators": [], "error": None, "ran": False, "engine_status": "not_run"}
         yar = {"indicators": [], "error": None, "ran": False, "engine_status": "not_run"}
         if kind == "APK":
             apk_part = {"indicators": [], "metadata": None, "error": None, "engine_status": "not_run"}
     else:
-        with ThreadPoolExecutor(max_workers=3 if kind == "APK" else 2) as ex:
-            f_clam = ex.submit(clam_scan.clam_scan, path)
+        ex = ThreadPoolExecutor(max_workers=2 if kind == "APK" else 1)
+        apk_timed_out = False
+        try:
             f_yara = ex.submit(yara_scan.yara_scan, path)
-            f_apk = ex.submit(apk_analyzer.apk_analyze, path) if kind == "APK" else None
-            clam, yar = f_clam.result(), f_yara.result()
+            f_apk = ex.submit(apk_analyzer.apk_analyze_basic if HOSTED_RUNTIME else apk_analyzer.apk_analyze, path) if kind == "APK" else None
+            yar = f_yara.result()
             if f_apk is not None:
                 try:
                     apk_part = f_apk.result(timeout=60)
                 except FuturesTimeoutError:
+                    apk_timed_out = True
                     apk_part = {"indicators": [], "metadata": None, "error": "APK analysis timed out.", "engine_status": "timed_out"}
                 parts.append(apk_part)
-    parts += [clam, yar]
+        finally:
+            ex.shutdown(wait=not apk_timed_out, cancel_futures=apk_timed_out)
+    parts += [yar]
     indicators = [i for p in parts for i in p.get("indicators", [])]
     errors = [p["error"] for p in parts if p.get("error")]
 
     file_struct_warn = any(i.get("type") == "extension_mismatch" for i in file_part.get("indicators", []))
-    clam_status = "warning_found" if clam.get("indicators") else clam.get("engine_status", "completed" if clam.get("ran") else "unavailable")
     yara_status = "warning_found" if yar.get("indicators") else yar.get("engine_status", "completed" if yar.get("ran") else "unavailable")
 
     engines = [
@@ -1247,18 +1828,6 @@ def run_engines(path, name, sha, kind):
             else "Checked SHA-256 fingerprint, magic bytes, and double extensions.",
         },
         {
-            "id": "clamav",
-            "name": "ClamAV Signatures",
-            "scope": "local",
-            "status": clam_status,
-            "detail": clam.get("error") or (
-                "Skipped because bounded archive safety limits were exceeded." if clam_status == "not_run"
-                else ("ClamAV matched a known malware signature." if clam_status == "warning_found"
-                      else ("Scanned against ClamAV malware signatures." if clam.get("ran")
-                            else "ClamAV (clamd / clamscan) is not running or not installed."))
-            ),
-        },
-        {
             "id": "yara",
             "name": "YARA Pattern Rules",
             "scope": "local",
@@ -1266,7 +1835,7 @@ def run_engines(path, name, sha, kind):
             "detail": yar.get("error") or (
                 "Skipped because bounded archive safety limits were exceeded." if yara_status == "not_run"
                 else ("Matched custom YARA pattern rule(s)." if yara_status == "warning_found"
-                      else ("Checked custom YARA pattern rules." if yar.get("ran")
+                      else ("Ran the configured custom YARA rules; this limited ruleset cannot prove a file is safe." if yar.get("ran")
                             else "YARA rules are unavailable."))
             ),
         },
@@ -1290,7 +1859,7 @@ def run_engines(path, name, sha, kind):
     if kind == "APK":
         if stop_deep_scan:
             apk_status = "not_run"
-        elif not apk_analyzer.AVAILABLE:
+        elif not HOSTED_RUNTIME and not apk_analyzer.AVAILABLE:
             apk_status = "unavailable"
         elif apk_part and apk_part.get("engine_status") == "timed_out":
             apk_status = "timed_out"
@@ -1302,7 +1871,7 @@ def run_engines(path, name, sha, kind):
             apk_status = "completed"
         engines.append({
             "id": "apk_permissions",
-            "name": "APK Manifest, Cert & Permissions",
+            "name": "APK Manifest & Permissions" if HOSTED_RUNTIME else "APK Manifest, Cert & Permissions",
             "scope": "local",
             "status": apk_status,
             "detail": (apk_part or {}).get("error") or (
@@ -1312,7 +1881,7 @@ def run_engines(path, name, sha, kind):
                             else "Androguard is unavailable."))
             ),
         })
-    return indicators, errors, bool(clam.get("ran")), engines, (apk_part or {}).get("metadata") if kind == "APK" else None
+    return indicators, errors, bool(yar.get("ran")), engines, (apk_part or {}).get("metadata") if kind == "APK" else None
 
 def fresh_row(key, hours, user_id, blocklist_mtime=None):
     """Saved result if it is still trustworthy, else None (inconclusive / error / too old results are scanned again)."""
@@ -1329,27 +1898,59 @@ def fresh_row(key, hours, user_id, blocklist_mtime=None):
         return None, True             # new feed data must be checked right away
     if row["status"] in ("inconclusive", "scan_error") or age_h > hours:
         return None, True            # exists, but must be re-checked (update the same row)
-    if row["status"] == "warnings_found" and row["target_type"] in ("FILE", "APK") and clam_scan.status()["mode"] != "off":
+    if row["target_type"] in ("FILE", "APK"):
         try:
             meta = json.loads(row["meta_json"] or "{}") if "meta_json" in row.keys() else {}
-            clam_eng = next((e for e in meta.get("coverage", {}).get("engines", []) if e.get("id") == "clamav"), None)
-            if clam_eng and clam_eng.get("status") not in ("completed", "warning_found"):
-                return None, True    # ClamAV is now available; upgrade partial warning scan
-        except Exception:
-            pass
+            old_engines = meta.get("coverage", {}).get("engines", [])
+            if any(engine.get("id") == "clamav" for engine in old_engines):
+                return None, True    # re-evaluate legacy results from the ClamAV-required verdict policy
+        except (TypeError, ValueError):
+            return None, True
     return row, True
 
 # ---------- routes ----------
 @app.get("/api/health")
 def health():
-    cs = clam_scan.status()
     return jsonify(status="ok",
+                   scanPolicyVersion=3,
+                   authPolicyVersion=3,
                    capabilities=backend_capabilities(),
-                   engines={"clamav": cs["mode"] != "off", "yara": yara_scan.AVAILABLE,
+                   engines={"yara": yara_scan.AVAILABLE,
+                            "circl_hashlookup": True, "malwarebazaar": file_hash_reputation.configured()["malwarebazaar"],
                             "apk_permissions": apk_analyzer.AVAILABLE, "qr_decoder": qr_analyzer.AVAILABLE},
-                   mail={"configured": MAIL_STATUS["configured"], "user": MAIL_STATUS["user"], "host": "smtp.gmail.com", "port": MAIL_STATUS["port"]},
-                   details={"clamav_mode": cs["mode"], "yara_error": None if yara_scan.AVAILABLE else "YARA rules are unavailable.",
+                   mail={"configured": MAIL_STATUS["configured"], "provider": MAIL_STATUS["provider"],
+                         "user": MAIL_STATUS["user"],
+                         "host": "smtp.gmail.com" if MAIL_STATUS["provider"] == "smtp" else None,
+                         "port": MAIL_STATUS["port"] if MAIL_STATUS["provider"] == "smtp" else None},
+                   details={"yara_error": None if yara_scan.AVAILABLE else "YARA rules are unavailable.",
                             "url_sources": url_analyzer.sources()})
+
+@app.get("/api/providers")
+def providers_status():
+    """Public, key-free provider configuration and deployment limits."""
+    url_src = url_analyzer.sources()
+    hash_cfg = file_hash_reputation.configured()
+    providers = [
+        {"id": "circl_hashlookup", "configured": bool(hash_cfg["circl_hashlookup"]),
+         "dataSent": "sha256_only", "limit": "Hash lookup only; consent required."},
+        {"id": "malwarebazaar", "configured": bool(hash_cfg["malwarebazaar"]),
+         "dataSent": "sha256_only", "limit": "Hash lookup only; consent required."},
+        {"id": "safe_browsing", "configured": bool(url_src["safe_browsing"]),
+         "dataSent": "url", "limit": "URL reputation lookup; consent required."},
+        {"id": "phishtank", "configured": bool(url_src["phishtank"]),
+         "dataSent": "url", "limit": "URL reputation lookup; consent required."},
+        {"id": "rdap", "configured": True, "dataSent": "domain",
+         "limit": "Domain registration metadata; consent required."},
+        {"id": "local_blocklist", "configured": bool(url_src["blocklist"]),
+         "dataSent": "none", "limit": "Local feed only; no provider request."},
+        {"id": "metadefender", "configured": metadefender.configured(), "dataSent": "file_with_consent",
+         "limit": "Up to 4 MB on hosted deployments; separate file-sharing consent required."},
+        {"id": "virustotal", "configured": False, "dataSent": "none",
+         "limit": "Not integrated; no VirusTotal data is requested."},
+    ]
+    return jsonify(providers=providers,
+                   binaryUploads={"enabled": bool(backend_capabilities()["fileScan"]),
+                                  "maxUploadMb": backend_capabilities()["maxUploadMb"]})
 
 def scan_upload(kind):
     if HOSTED_DISABLE_UPLOADS:
@@ -1357,9 +1958,14 @@ def scan_upload(kind):
             "Binary file and APK uploads are disabled in this hosted deployment.",
             403,
             error_code="BINARY_UPLOADS_DISABLED",
-            next_action=f"Run NexGuard locally on your computer (start_nexguard.bat) to scan files or APKs up to {MAX_MB} MB with ClamAV and YARA.",
+            next_action=f"Run NexGuard locally on your computer (start_nexguard.bat) to scan files or APKs up to {MAX_MB} MB with the available static checks.",
         )
-    f = request.files.get("file")
+    raw_hosted = HOSTED_RUNTIME and request.mimetype == "application/octet-stream"
+    cloud_consent = (request.headers.get("X-NexGuard-File-Consent", "") if raw_hosted else request.form.get("allow_file_sharing", "")).strip().lower() == "true"
+    if HOSTED_RUNTIME and not cloud_consent:
+        return err("File sharing consent is required for hosted scanning.", 400, error_code="FILE_SHARING_CONSENT_REQUIRED")
+    f = (FileStorage(stream=request.stream, filename=unquote(request.headers.get("X-NexGuard-Filename", "")))
+         if raw_hosted else request.files.get("file"))
     if not f or not f.filename:
         return err("No file was sent.", 400, error_code="NO_FILE_SENT",
                    next_action="Choose a file and try again.")
@@ -1374,6 +1980,8 @@ def scan_upload(kind):
     if kind == "APK" and ext != "apk":
         return err("Please send a file with an .apk extension.", 400, error_code="INVALID_APK_EXTENSION",
                    next_action="Select a genuine .apk Android package file.")
+    # Multipart values are strings; only an explicit literal true opts in.
+    allow_external = False if raw_hosted else request.form.get("allow_external_lookups", "").strip().lower() == "true"
     if not scan_lock.acquire(blocking=False):
         return err("Another scan is running. Please try again in a moment.", 429, error_code="SCAN_BUSY",
                    next_action="Wait a few seconds for the active scan to finish.")
@@ -1384,19 +1992,41 @@ def scan_upload(kind):
         if file_size == 0:
             return err("The uploaded file is empty.", 400, error_code="EMPTY_FILE",
                        next_action="Choose a non-empty file to scan.")
-        if file_size > MAX_MB * 1024 * 1024:
-            return err(f"This file is too large. The limit is {MAX_MB} MB.", 413, error_code="FILE_TOO_LARGE",
-                       next_action=f"Choose a file smaller than {MAX_MB} MB.")
+        file_limit_bytes = MAX_MB * UPLOAD_UNIT_BYTES
+        if file_size > file_limit_bytes:
+            size_message = hosted_file_upload_limit_message() if HOSTED_RUNTIME else f"This file is too large. The limit is {MAX_MB} MB."
+            return err(size_message, 413, error_code="FILE_TOO_LARGE",
+                       next_action=f"Choose a file of {MAX_MB} MB or smaller.")
         sha = get_sha256(path)
         user_id = session.get("user_id")
         owner_key = str(user_id) if user_id is not None else "guest"
-        key = f"{owner_key}:f:{kind}:{ext}:{sha}"              # separate cache entries per account
-        row, exists = fresh_row(key, FILE_CACHE_HOURS, user_id)
+        has_double_ext = bool(file_analyzer.DOC_THEN_PROGRAM.search(name))
+        key = f"{owner_key}:f:{kind}:{ext}:de{1 if has_double_ext else 0}:{sha}:{'external' if allow_external else 'local'}:cloud{int(cloud_consent)}"  # isolate consent scopes
+        cache_hours = FILE_EXTERNAL_CACHE_HOURS if allow_external else FILE_CACHE_HOURS
+        row, exists = fresh_row(key, cache_hours, user_id)
+        if row and allow_external and _file_external_cache_stale(row):
+            row = None
         if row:                                                # same fingerprint seen recently: do NOT scan again
             db.touch(key, user_id)
             return jsonify(db.public(db.find(key, user_id), already=True))
         diag_id = new_diagnostics_id()
         indicators, errors, ready, engines, apk_info = run_engines(path, name, sha, kind)
+        if HOSTED_RUNTIME:
+            cloud = metadefender.scan_file(path, consent=cloud_consent)
+            engines.append({"id": "metadefender", "name": "MetaDefender Cloud", "scope": "external",
+                            "status": "warning_found" if cloud["verdict"] == "match" else "completed" if cloud["status"] == "ok" else cloud["status"],
+                            "detail": cloud["summary"]})
+            if cloud["verdict"] == "match":
+                indicators.append({"type": "known_malware", "severity": "high", "title": "MetaDefender reported a threat",
+                                   "evidence": cloud["summary"], "source": "MetaDefender Cloud"})
+            ready = cloud["status"] == "ok"
+        external_hash = file_hash_reputation.lookup_sha256(sha, consent=allow_external)
+        indicators.extend(external_hash["indicators"])
+        engines.extend(external_hash["engines"])
+        # CIRCL is contextual known-file information, not a malware verdict engine.
+        # A completed YARA run or MalwareBazaar hash lookup can support a bounded result.
+        mb_status = external_hash.get("statuses", {}).get("malwarebazaar")
+        ready = ready or mb_status in ("completed", "warning_found")
         status, level, score, note, reason, next_actions = decide(indicators, errors, ready, kind, engines=engines)
         coverage = _coverage_summary(engines)
         risk = compute_risk(indicators)
@@ -1408,7 +2038,10 @@ def scan_upload(kind):
             "partial_result": coverage["partial"],
             "coverage": coverage,
             "why_breakdown": why_breakdown,
+            "external_lookups": external_hash,
         }
+        if HOSTED_RUNTIME:
+            meta["external_lookups"]["file_provider"] = cloud
         if apk_info:
             meta["apk_info"] = apk_info
         if exists:
@@ -1419,7 +2052,10 @@ def scan_upload(kind):
     finally:
         scan_lock.release()
         if os.path.exists(path):
-            os.remove(path)                                    # the uploaded file is always deleted
+            try:
+                os.remove(path)                                # the uploaded file is always deleted
+            except OSError:
+                pass
 
 @app.post("/api/scan/file")
 def scan_file():
@@ -1428,6 +2064,26 @@ def scan_file():
 @app.post("/api/scan/apk")
 def scan_apk():
     return scan_upload("APK")
+
+
+def _file_external_cache_stale(row):
+    try:
+        meta = json.loads(row["meta_json"] or "{}") if row["meta_json"] else {}
+    except (KeyError, TypeError, ValueError):
+        return True
+    ext = meta.get("external_lookups")
+    if not isinstance(ext, dict) or ext.get("consented") is not True:
+        return True
+    if any(value in ("failed", "timed_out") for value in (ext.get("statuses") or {}).values()):
+        return True
+    current = file_hash_reputation.configured()
+    if any(bool((ext.get("configured") or {}).get(key)) != bool(value) for key, value in current.items()):
+        return True
+    try:
+        created = datetime.fromisoformat(row["created_at"])
+        return (datetime.now(timezone.utc) - created).total_seconds() > FILE_EXTERNAL_CACHE_HOURS * 3600
+    except (KeyError, TypeError, ValueError):
+        return True
 
 
 def _validate_and_normalize_url(raw_url):
@@ -1488,16 +2144,47 @@ def _with_qr_coverage(payload, qr_info):
     return payload
 
 
+def _external_cache_stale(row):
+    try:
+        meta = json.loads(row["meta_json"] or "{}") if "meta_json" in row.keys() and row["meta_json"] else {}
+    except ValueError:
+        return True
+    ext = meta.get("external_lookups")
+    if not isinstance(ext, dict):
+        return True
+    statuses = ext.get("statuses") or {}
+    if any(v in ("timed_out", "failed") for v in statuses.values()):
+        return True
+    if any(statuses.get(k) in ("completed", "warning_found") for k in ("safe_browsing", "phishtank")):
+        try:
+            created = datetime.fromisoformat(row["created_at"])
+            if (datetime.now(timezone.utc) - created).total_seconds() > 1800:
+                return True
+        except (TypeError, ValueError):
+            return True
+    src = url_analyzer.sources()
+    cached_cfg = ext.get("configured") or {}
+    if bool(cached_cfg.get("safe_browsing")) != bool(src["safe_browsing"]):
+        return True
+    if bool(cached_cfg.get("phishtank")) != bool(src["phishtank"]):
+        return True
+    return False
+
+
 def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups=False):
     """Shared URL detection pipeline used by both /api/scan/url and QR->URL scans. Never visits the URL."""
+    allow_external_lookups = allow_external_lookups is True
     url, host, normal, error_resp = _validate_and_normalize_url(raw_url)
     if error_resp is not None:
         return error_resp
 
     owner_key = str(user_id) if user_id is not None else "guest"
-    key = owner_key + ":u:" + hashlib.sha256(normal.encode()).hexdigest() + (":external" if allow_external_lookups else ":local")
+    scan_kind = "qr" if qr_info is not None else "u"
+    key = owner_key + ":" + scan_kind + ":" + hashlib.sha256(normal.encode()).hexdigest() + (":external" if allow_external_lookups else ":local")
     blocklist = url_analyzer.blocklist_status()
     row, exists = fresh_row(key, URL_CACHE_HOURS, user_id, blocklist["mtime"])
+    if row and allow_external_lookups and _external_cache_stale(row):
+        row = None
     if row:
         db.touch(key, user_id)
         payload = db.public(db.find(key, user_id), already=True)
@@ -1516,16 +2203,23 @@ def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups
     why_breakdown = build_why_breakdown(r["indicators"], risk)
 
     pipeline_steps = list(r.get("pipeline_steps", []))
-    model_status = "warning_found" if risk["score"] > 30 else "completed"
+    model_status = "warning_found" if risk["score"] > 0 else "completed"
     pipeline_steps.append({
         "id": "model_prediction",
         "name": "Model prediction",
         "status": model_status,
         "summary": f"Heuristic risk model scored {risk['score']}/100 ({risk['level']}).",
     })
-    verdict_status = "warning_found" if status == "threat_detected" else (
-        "unavailable" if status == "inconclusive" else "completed"
-    )
+    if status == "threat_detected" or r["indicators"]:
+        verdict_status = "warning_found"
+    elif reason == "ENGINE_TIMEOUT":
+        verdict_status = "timed_out"
+    elif reason == "SCAN_ENGINE_ERROR":
+        verdict_status = "failed"
+    elif status == "inconclusive":
+        verdict_status = "unavailable"
+    else:
+        verdict_status = "completed"
     pipeline_steps.append({
         "id": "final_verdict",
         "name": "Final verdict",
@@ -1544,12 +2238,24 @@ def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups
         "coverage": coverage,
         "pipeline_steps": pipeline_steps,
         "why_breakdown": why_breakdown,
+        "external_lookups": r.get("external_lookups"),
     }
+    if qr_info is not None:
+        # Keep QR scans identifiable in History without retaining decoded URLs,
+        # paths, query parameters, or tokens embedded in QR payloads.
+        meta["qr_info"] = {
+            "content_type": qr_info.get("content_type"),
+            "content_label": qr_info.get("content_label"),
+            "safe_display": "",
+            "is_url": True,
+            "decode_source": qr_info.get("decode_source"),
+            "code_count": 1,
+        }
 
     if exists:
         row = db.update(key, host[:200], None, status, level, score, note, r["indicators"], user_id, meta=meta)
     else:
-        row = db.save(key, "URL", host[:200], None, None, status, level, score, note, r["indicators"], user_id, meta=meta)
+        row = db.save(key, "QR" if qr_info is not None else "URL", host[:200], None, None, status, level, score, note, r["indicators"], user_id, meta=meta)
     payload = db.public(row)
     if qr_info is not None:
         _with_qr_coverage(payload, qr_info)
@@ -1558,9 +2264,14 @@ def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups
 
 @app.post("/api/scan/url")
 def scan_url():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        data = {}
+    data, body_err = _read_bounded_json(
+        8 * 1024,
+        "URL_TOO_LARGE",
+        "INVALID_URL",
+        "Send one complete website address in JSON, for example https://example.com.",
+    )
+    if body_err:
+        return body_err
     return run_url_pipeline(data.get("url", ""), session.get("user_id"),
                             allow_external_lookups=data.get("allow_external_lookups") is True)
 
@@ -1571,22 +2282,27 @@ def scan_qr():
     diag_id = new_diagnostics_id()
     f = request.files.get("file")
     if f and f.filename is not None:
-        if HOSTED_DISABLE_UPLOADS:
+        if HOSTED_RUNTIME or HOSTED_DISABLE_UPLOADS:
             return err(
-                "Binary QR image uploads are disabled in this hosted deployment.",
+                "QR images are decoded in your browser and are not accepted by this hosted API.",
                 403,
                 error_code="BINARY_UPLOADS_DISABLED",
-                next_action="Use camera QR detection or run NexGuard locally for QR image scanning.",
+                next_action="Decode the QR image in your browser and submit only the decoded text.",
                 diagnostics_id=diag_id,
             )
-        image_bytes = f.read(15 * 1024 * 1024 + 1)
+        if not os.path.basename(f.filename)[:200].strip(" .\t\r\n"):
+            return err("Please choose a valid QR image filename.", 400, error_code="INVALID_FILENAME",
+                       next_action="Rename the image file with standard letters or numbers.",
+                       diagnostics_id=diag_id)
+        qr_max_bytes = QR_MAX_UPLOAD_MB * 1024 * 1024
+        image_bytes = f.read(qr_max_bytes + 1)
         if not image_bytes:
             return err("The uploaded QR image is empty.", 400, error_code="EMPTY_QR_IMAGE",
                        next_action="Select a valid PNG, JPG, or WEBP image containing a QR code.",
                        diagnostics_id=diag_id)
-        if len(image_bytes) > 15 * 1024 * 1024:
-            return err("QR image is too large. Keep QR images under 15 MB.", 413, error_code="QR_IMAGE_TOO_LARGE",
-                       next_action="Upload a smaller image or crop closer to the QR code.",
+        if len(image_bytes) > qr_max_bytes:
+            return err(f"QR image is too large. The limit is {QR_MAX_UPLOAD_MB} MB.", 413, error_code="QR_IMAGE_TOO_LARGE",
+                       next_action=f"Upload an image of {QR_MAX_UPLOAD_MB} MB or smaller, or crop closer to the QR code.",
                        diagnostics_id=diag_id)
         decoded = qr_analyzer.decode_qr_bytes(image_bytes)
         if not decoded["ok"]:
@@ -1603,8 +2319,15 @@ def scan_qr():
         decode_source = "image_upload"
         allow_external = request.form.get("allow_external_lookups", "").strip().lower() in ("1", "true", "yes", "on")
     else:
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict) or not isinstance(data.get("content"), str) or not data["content"].strip():
+        data, body_err = _read_bounded_json(
+            8 * 1024,
+            "QR_PAYLOAD_TOO_LARGE",
+            "NO_QR_INPUT",
+            "Send a QR image file or decoded QR content.",
+        )
+        if body_err:
+            return body_err
+        if not isinstance(data.get("content"), str) or not data["content"].strip():
             return err(
                 "Send a QR image file or decoded QR content.",
                 400,
@@ -1613,7 +2336,8 @@ def scan_qr():
                 diagnostics_id=diag_id,
             )
         raw_content = data["content"].strip()[:2048]
-        decode_source = "camera_detector"
+        source = data.get("source")
+        decode_source = source if source in ("browser_image", "browser_camera") else "camera_detector"
         allow_external = data.get("allow_external_lookups") is True
 
     classified = qr_analyzer.classify_qr_content(raw_content)
@@ -1644,26 +2368,39 @@ def scan_qr():
                 "detail": "Not run because this QR code does not contain a web URL.",
             },
         ])
-        return jsonify({
-            "scan_id": None,
-            "status": "qr_non_url",
-            "risk_level": "UNDETERMINED",
-            "risk_score": None,
-            "target_name": classified["label"],
-            "target_type": "QR",
-            "note": f"Decoded QR content is '{classified['label']}', not a web URL. It was not sent to the URL scanner.",
-            "inconclusive_reason": "QR_NON_URL_CONTENT",
-            "partial_result": True,
-            "coverage": non_url_coverage,
-            "next_actions": [
-                "Inspect the decoded content above carefully before acting on it.",
-                "Do not connect to unknown Wi-Fi networks or run unfamiliar URI schemes from QR codes.",
-            ],
-            "qr_info": qr_info,
-            "pipeline_steps": [],
-            "indicators": [],
-            "diagnostics_id": diag_id,
-        })
+        next_actions = [
+            "Inspect the decoded content above carefully before acting on it.",
+            "Do not connect to unknown Wi-Fi networks or run unfamiliar URI schemes from QR codes.",
+        ]
+        # Keep a minimal history row for signed-in users. QR payloads can hold
+        # Wi-Fi passwords, contact details, or other secrets. Do not persist the
+        # raw content or a content-derived hash of it.
+        owner_key = str(session.get("user_id")) if session.get("user_id") is not None else "guest"
+        saved = db.save(
+            f"{owner_key}:qr-content:{uuid.uuid4().hex}", "QR", classified["label"],
+            None, None, "qr_non_url", "UNDETERMINED", None,
+            f"Decoded QR content is '{classified['label']}', not a web URL. It was not sent to the URL scanner.",
+            [], session.get("user_id"), meta={
+                "inconclusive_reason": "QR_NON_URL_CONTENT",
+                "partial_result": True,
+                "coverage": non_url_coverage,
+                "next_actions": next_actions,
+                "qr_info": {
+                    "content_type": classified["content_type"],
+                    "content_label": classified["label"],
+                    "safe_display": "",
+                    "is_url": False,
+                    "decode_source": decode_source,
+                    "code_count": 1,
+                },
+            },
+        )
+        payload = db.public(saved)
+        # Return the decoded value for this response so it can be reviewed, but
+        # future History responses contain only the redacted metadata above.
+        payload["qr_info"] = qr_info
+        payload["pipeline_steps"] = []
+        return jsonify(payload)
 
     return run_url_pipeline(classified["safe_display"], session.get("user_id"),
                             qr_info=qr_info, allow_external_lookups=allow_external)
@@ -1688,8 +2425,10 @@ def valid_url_hostname(host):
 @app.get("/api/scans")
 def scans():
     db.delete_rows_older_than(days=90)
-    limit = max(1, min(request.args.get("limit", 100, type=int), 500))
-    return jsonify(scans=[db.public(r) for r in db.list_scans(session.get("user_id"), limit)])
+    limit = max(1, min(request.args.get("limit", 30, type=int) or 30, 100))
+    offset = max(0, request.args.get("offset", 0, type=int) or 0)
+    rows = db.list_scans(session.get("user_id"), limit + 1, offset)
+    return jsonify(scans=[db.public(r) for r in rows[:limit]], has_more=len(rows) > limit)
 
 @app.delete("/api/scans")
 def delete_scans():
@@ -1707,19 +2446,32 @@ def one_scan(scan_id):
 
 @app.post("/api/feedback")
 def submit_feedback():
-    if PERSISTENCE_MODE == "none":
+    if DISABLE_COMPLAINTS_STORAGE or PERSISTENCE_MODE == "none":
         return err("Feedback persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return err("Invalid feedback payload.", 400, error_code="INVALID_FEEDBACK")
-    category = str(data.get("category", "")).strip().lower()
+    data, body_err = _read_bounded_json(8 * 1024, "FEEDBACK_TOO_LARGE", "INVALID_FEEDBACK", "Invalid feedback payload.")
+    if body_err is not None:
+        return body_err
+    category_raw, ok_cat = _opt_str(data, "category")
+    scan_id_raw, ok_scan = _opt_str(data, "scan_id")
+    target_raw, ok_target = _opt_str(data, "target_type")
+    comment_raw, ok_comment = _opt_str(data, "comment")
+    if not (ok_cat and ok_scan and ok_target and ok_comment) or any(
+        "\x00" in v for v in (category_raw, scan_id_raw, target_raw, comment_raw)
+    ):
+        return err("Feedback fields must be plain text.", 400, error_code="INVALID_FEEDBACK")
+    category = category_raw.lower()
     if category not in db.FEEDBACK_CATEGORIES:
         return err("Choose a valid feedback category.", 400, error_code="INVALID_FEEDBACK_CATEGORY",
                    next_action=f"Use one of: {', '.join(db.FEEDBACK_CATEGORIES)}.")
-    scan_id = str(data.get("scan_id", "")).strip()[:64] or None
-    target_type = str(data.get("target_type", "")).strip().upper()[:16] or None
-    comment = str(data.get("comment", "")).strip()[:1000]
-    feedback_id = db.add_feedback(scan_id, target_type, category, comment, session.get("user_id"))
+    if len(comment_raw) > 1000:
+        return err("Feedback note must be 1000 characters or fewer.", 400, error_code="INVALID_FEEDBACK")
+    if _contains_sensitive_secret(comment_raw):
+        return err("Do not include OTPs, passwords, PINs, CVVs, or card details in feedback.", 400,
+                   error_code="FEEDBACK_SENSITIVE_DATA_BLOCKED")
+    db.delete_feedback_older_than(days=FEEDBACK_RETENTION_DAYS)
+    scan_id = scan_id_raw[:64] or None
+    target_type = target_raw.upper()[:16] or None
+    feedback_id = db.add_feedback(scan_id, target_type, category, comment_raw, session.get("user_id"))
     return jsonify(
         message="Thank you. Your feedback was recorded for quality review and does not automatically alter scan verdicts.",
         feedback_id=feedback_id,
@@ -1728,8 +2480,10 @@ def submit_feedback():
 
 @app.get("/api/feedback/summary")
 def get_feedback_summary():
-    limit = max(1, min(request.args.get("limit", 20, type=int), 100))
-    return jsonify(db.feedback_summary(limit=limit))
+    if DISABLE_COMPLAINTS_STORAGE or PERSISTENCE_MODE == "none":
+        return err("Feedback metrics are disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
+    db.delete_feedback_older_than(days=FEEDBACK_RETENTION_DAYS)
+    return jsonify(db.feedback_summary())
 
 def warn_stale_blocklist():
     status = url_analyzer.blocklist_status()
@@ -1738,9 +2492,11 @@ def warn_stale_blocklist():
 
 
 if __name__ == "__main__":
+    if len(_secret_from_env) < 32:
+        print("WARNING: SECRET_KEY is unset or under 32 characters; using an ephemeral random key for this process.", flush=True)
     warn_stale_blocklist()
     host = os.environ.get("HOST", "127.0.0.1")
-    if os.environ.get("DEBUG"):
+    if DEBUG_ENABLED:
         app.run(host=host, port=8000, debug=True, threaded=True)
     else:
         from waitress import serve

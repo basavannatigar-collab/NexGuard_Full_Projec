@@ -18,13 +18,14 @@ EXPECTED = {"pdf": "PDF", "png": "PNG", "jpg": "JPG", "jpeg": "JPG", "gif": "GIF
             "doc": "OLE", "xls": "OLE", "ppt": "OLE", "msi": "OLE"}
 DOC_THEN_PROGRAM = re.compile(r"\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|txt|mp3|mp4)\.(exe|scr|bat|cmd|js|vbs|jar|msi|ps1|apk)$", re.I)
 
-ARCHIVE_MAX_ENTRIES = int(os.environ.get("ARCHIVE_MAX_ENTRIES", "2000"))
-ARCHIVE_MAX_UNCOMPRESSED_BYTES = int(os.environ.get("ARCHIVE_MAX_UNCOMPRESSED_MB", "2048")) * 1024 * 1024
-ARCHIVE_MAX_RATIO = int(os.environ.get("ARCHIVE_MAX_RATIO", "100"))
+HOSTED_RUNTIME = os.environ.get("VERCEL", "").strip().lower() in ("1", "true", "yes", "on")
+ARCHIVE_MAX_ENTRIES = int(os.environ.get("ARCHIVE_MAX_ENTRIES", "500" if HOSTED_RUNTIME else "2000"))
+ARCHIVE_MAX_UNCOMPRESSED_BYTES = int(os.environ.get("ARCHIVE_MAX_UNCOMPRESSED_MB", "64" if HOSTED_RUNTIME else "2048")) * 1024 * 1024
+ARCHIVE_MAX_RATIO = int(os.environ.get("ARCHIVE_MAX_RATIO", "50" if HOSTED_RUNTIME else "100"))
 ARCHIVE_RATIO_MIN_BYTES = 10 * 1024 * 1024
-ARCHIVE_MAX_DEPTH = int(os.environ.get("ARCHIVE_MAX_DEPTH", "2"))
-ARCHIVE_SCAN_SECONDS = float(os.environ.get("ARCHIVE_SCAN_SECONDS", "5.0"))
-ARCHIVE_NESTED_MAX_BYTES = int(os.environ.get("ARCHIVE_NESTED_MAX_MB", "16")) * 1024 * 1024
+ARCHIVE_MAX_DEPTH = int(os.environ.get("ARCHIVE_MAX_DEPTH", "1" if HOSTED_RUNTIME else "2"))
+ARCHIVE_SCAN_SECONDS = float(os.environ.get("ARCHIVE_SCAN_SECONDS", "2.0" if HOSTED_RUNTIME else "5.0"))
+ARCHIVE_NESTED_MAX_BYTES = int(os.environ.get("ARCHIVE_NESTED_MAX_MB", "4" if HOSTED_RUNTIME else "16")) * 1024 * 1024
 
 ARCHIVE_EXT = {"zip", "jar", "tar", "gz", "rar", "7z"}
 ZIP_NESTED_EXT = (".zip", ".tar", ".tgz", ".gz")
@@ -73,7 +74,7 @@ def _has_traversal(member_name):
     return norm.startswith("/") or ".." in norm.split("/")
 
 
-def _inspect_tar_stream(fileobj_or_path, ext, deadline, depth, stats, found, limits):
+def _inspect_tar_stream(fileobj_or_path, ext, deadline, depth, stats, found, limits, compressed_size=0):
     """Inspect TAR/TAR.GZ headers without extracting any files to disk."""
     open_kwargs = {"name": fileobj_or_path, "mode": "r:*"} if isinstance(fileobj_or_path, str) else {"fileobj": fileobj_or_path, "mode": "r:*"}
     with tarfile.open(**open_kwargs) as tf:
@@ -92,11 +93,18 @@ def _inspect_tar_stream(fileobj_or_path, ext, deadline, depth, stats, found, lim
                 stats["limit_exceeded"] = "uncompressed_size"
                 stats["stop_deep_scan"] = True
                 return
+            if (compressed_size > 0 and stats["uncompressed"] >= limits["ratio_min_bytes"]
+                    and (stats["uncompressed"] / compressed_size) > limits["max_ratio"]):
+                stats["high_ratio"] = True
+                stats["stop_deep_scan"] = True
+                return
             if _has_traversal(member.name):
                 stats["traversal"] = True
             low = (member.name or "").lower()
-            if ext in ("tar", "gz", "tgz") and low.endswith(ZIP_EXEC_EXT):
+            if low.endswith(ZIP_EXEC_EXT):
                 stats["execs"].append(os.path.basename(member.name)[:60])
+            if low.endswith(UNSUPPORTED_NESTED_EXT):
+                stats["unsupported_nested"].append(os.path.basename(member.name)[:60])
             if member.isfile() and low.endswith(ZIP_NESTED_EXT):
                 if depth >= limits["max_depth"]:
                     stats["depth_exceeded"] = True
@@ -111,11 +119,13 @@ def _inspect_tar_stream(fileobj_or_path, ext, deadline, depth, stats, found, lim
                         else:
                             nested_ext = os.path.splitext(low)[1].lstrip(".")
                             _dispatch_nested_bytes(nested_bytes, nested_ext, deadline, depth + 1, stats, found, limits)
+                            if stats["stop_deep_scan"]:
+                                return
                 else:
                     stats["nested_too_large"] = True
 
 
-def _inspect_zip_stream(fileobj_or_path, ext, deadline, depth, stats, found, limits):
+def _inspect_zip_stream(fileobj_or_path, ext, deadline, depth, stats, found, limits, compressed_size=0):
     """Inspect ZIP/OOXML/APK headers in-memory without extracting files to disk."""
     with zipfile.ZipFile(fileobj_or_path, "r") as zf:
         infos = zf.infolist()
@@ -134,23 +144,27 @@ def _inspect_zip_stream(fileobj_or_path, ext, deadline, depth, stats, found, lim
                 stats["limit_exceeded"] = "uncompressed_size"
                 stats["stop_deep_scan"] = True
                 return
-            if (info.compress_size > 0 and info.file_size >= limits["ratio_min_bytes"]
-                    and (info.file_size / info.compress_size) > limits["max_ratio"]):
+            if ((info.compress_size > 0 and info.file_size >= limits["ratio_min_bytes"]
+                    and (info.file_size / info.compress_size) > limits["max_ratio"])
+                    or (compressed_size > 0 and stats["uncompressed"] >= limits["ratio_min_bytes"]
+                        and (stats["uncompressed"] / compressed_size) > limits["max_ratio"])):
                 stats["high_ratio"] = True
                 stats["stop_deep_scan"] = True
+                return
+                return
             if info.flag_bits & 0x1:
                 stats["encrypted"] += 1
             fname = info.filename or ""
             if _has_traversal(fname):
                 stats["traversal"] = True
             low = fname.lower()
-            if ext in ("zip", "tar", "gz") and low.endswith(ZIP_EXEC_EXT):
+            if ext in ("zip", "jar", "tar", "gz") and low.endswith(ZIP_EXEC_EXT):
                 stats["execs"].append(os.path.basename(fname)[:60])
-            if ext in ("zip", "tar", "gz") and low.endswith(UNSUPPORTED_NESTED_EXT):
+            if ext in ("zip", "jar", "tar", "gz") and low.endswith(UNSUPPORTED_NESTED_EXT):
                 stats["unsupported_nested"].append(os.path.basename(fname)[:60])
             if ext in OFFICE_ZIP_EXT and low.endswith("vbaproject.bin"):
                 stats["vba_members"].append((zf, info))
-            if ext in ("zip", "tar", "gz") and not info.is_dir() and low.endswith(ZIP_NESTED_EXT):
+            if ext in ("zip", "jar", "tar", "gz") and not info.is_dir() and low.endswith(ZIP_NESTED_EXT):
                 if info.flag_bits & 0x1:
                     continue
                 if depth >= limits["max_depth"]:
@@ -165,6 +179,8 @@ def _inspect_zip_stream(fileobj_or_path, ext, deadline, depth, stats, found, lim
                     else:
                         nested_ext = os.path.splitext(low)[1].lstrip(".")
                         _dispatch_nested_bytes(raw, nested_ext, deadline, depth + 1, stats, found, limits)
+                        if stats["stop_deep_scan"]:
+                            return
                 else:
                     stats["nested_too_large"] = True
 
@@ -173,9 +189,9 @@ def _dispatch_nested_bytes(raw, nested_ext, deadline, depth, stats, found, limit
     buf = io.BytesIO(raw)
     try:
         if nested_ext == "zip":
-            _inspect_zip_stream(buf, "zip", deadline, depth, stats, found, limits)
+            _inspect_zip_stream(buf, "zip", deadline, depth, stats, found, limits, compressed_size=len(raw))
         else:
-            _inspect_tar_stream(buf, nested_ext, deadline, depth, stats, found, limits)
+            _inspect_tar_stream(buf, nested_ext, deadline, depth, stats, found, limits, compressed_size=len(raw))
     except Exception:
         stats["nested_unreadable"] = True
 
@@ -189,7 +205,7 @@ def _inspect_archive_bounded(path, ext, kind):
             "stop_deep_scan": False,
         }
 
-    is_zip = (kind == "ZIP" or kind is None) and (ext in ("zip", "jar", "apk") or ext in OFFICE_ZIP_EXT)
+    is_zip = (kind == "ZIP") or (kind is None and (ext in ("zip", "jar", "apk") or ext in OFFICE_ZIP_EXT))
     is_tar_or_gz = kind in ("TAR", "GZ") or (kind is None and ext in ("tar", "gz"))
     if not is_zip and not is_tar_or_gz:
         return [], {"status": "not_applicable", "detail": None, "stop_deep_scan": False}
@@ -203,13 +219,17 @@ def _inspect_archive_bounded(path, ext, kind):
     }
     found = []
     deadline = time.monotonic() + limits["scan_seconds"]
+    try:
+        outer_size = os.path.getsize(path)
+    except OSError:
+        outer_size = 0
 
     try:
         if is_zip:
-            _inspect_zip_stream(path, ext, deadline, 1, stats, found, limits)
+            _inspect_zip_stream(path, ext, deadline, 1, stats, found, limits, compressed_size=outer_size)
         else:
             try:
-                _inspect_tar_stream(path, ext, deadline, 1, stats, found, limits)
+                _inspect_tar_stream(path, ext, deadline, 1, stats, found, limits, compressed_size=outer_size)
             except tarfile.ReadError:
                 # Plain single-file .gz (not a tar archive): verify bounded header only
                 if ext == "gz" or kind == "GZ":
@@ -285,6 +305,12 @@ def _inspect_archive_bounded(path, ext, kind):
             "title": "Uninspected nested archive inside container",
             "evidence": "A nested archive was oversized or in an unsupported format (.rar/.7z/.iso) for in-memory inspection.",
         })
+    if stats["nested_unreadable"]:
+        found.append({
+            "type": "suspicious_archive", "severity": "medium",
+            "title": "Unreadable nested archive inside container",
+            "evidence": "A nested archive inside this container was malformed or unreadable.",
+        })
 
     # Inspect OOXML vbaProject.bin in-memory while zip is closed later: store bytes flag in stats
     vba_auto_exec = False
@@ -311,7 +337,7 @@ def _inspect_archive_bounded(path, ext, kind):
 
     return [], {
         "status": "completed",
-        "detail": f"Inspected {stats['entries']} entry(ies) within depth {ARCHIVE_MAX_DEPTH}, size, and time bounds without extraction.",
+        "detail": f"Inspected {stats['entries']} entry(ies) within depth {limits['max_depth']}, size, and time bounds without extraction.",
         "stop_deep_scan": False,
         "stats": stats,
     }
@@ -344,8 +370,11 @@ def _inspect_office_macros(path, ext, archive_info):
             return [], {"status": "failed", "detail": f"Office macro parser failed to inspect this document: {str(e)[:120]}"}
 
     if is_ooxml:
-        if archive_info.get("status") == "failed":
+        arch_status = archive_info.get("status")
+        if arch_status == "failed":
             return [], {"status": "failed", "detail": "OOXML container could not be parsed for macro storage."}
+        if arch_status == "timed_out":
+            return [], {"status": "timed_out", "detail": "OOXML macro inspection stopped because archive inspection timed out."}
         stats = archive_info.get("stats") or {}
         if stats.get("has_vba"):
             auto_exec = bool(stats.get("vba_auto_exec"))
@@ -356,6 +385,8 @@ def _inspect_office_macros(path, ext, archive_info):
                 "evidence": "Found embedded vbaProject.bin macro storage in OOXML package (oletools not installed for full VBA decompilation).",
             }
             return [ind], {"status": "warning_found", "detail": ind["evidence"]}
+        if archive_info.get("stop_deep_scan"):
+            return [], {"status": "not_run", "detail": "OOXML macro inspection stopped early due to archive safety limits."}
         return [], {"status": "completed", "detail": "No vbaProject.bin macro storage found in OOXML package (oletools not installed for legacy/XLM parsing)."}
 
     # Legacy OLE2 (.doc/.xls/.ppt) or .rtf without oletools cannot be reliably parsed statically

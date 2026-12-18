@@ -1,5 +1,7 @@
 # NexGuard $0 Vercel Deployment Evaluation
 
+> **Status correction (2026-12-18):** This document's original assessment below describes an earlier static-only Vercel configuration. The current checkout has a Flask Python Function in `api/index.py`, a frontend copy build to `public/`, Postgres selection through `DATABASE_URL`, and hosted binary uploads disabled by default. The earlier “implemented static Vercel frontend” statements are historical and must not be used as the present deployment description. See [docs/VERCEL_DEPLOYMENT.md](docs/VERCEL_DEPLOYMENT.md) for the current code-backed status and remaining blockers. No live Vercel deployment has been verified.
+
 **Access date:** 2026-12-16
 
 **Implemented deployment mode:** Static Vercel frontend (`vercel.json` serving `Frontend/` only) with explicit `NEXGUARD_CAPABILITIES` flags; full scanning, SQLite storage, and private complaint tracking remain on the local desktop backend (`http://127.0.0.1:8000`).
@@ -16,7 +18,7 @@
   - Vercel Terms of Service / Fair Use: <https://vercel.com/legal/terms> (accessed 2026-12-16)
 
 ### 1.2 Vercel Functions Limits (Body Size, Duration, Memory, Bundle, `/tmp`)
-- **Request & response body size:** Capped at **4.5 MB** for Vercel Functions (the 20 MiB beta via `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` requires 4 GB Performance memory, which is not user-configurable on Hobby). NexGuard's local upload scanner supports up to **700 MB** (`MAX_MB = 700`).
+- **Request & response body size:** Capped at **4.5 MB** for Vercel Functions (the 20 MiB beta via `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` requires 4 GB Performance memory, which is not user-configurable on Hobby). NexGuard's local file/APK upload scanner uses a conservative **50 MiB** default (`DEFAULT_MAX_UPLOAD_MB = 50`, hard configurable ceiling `100` MiB), while QR image uploads use an independent **15 MiB** local limit.
 - **Execution duration & memory:** Fluid Compute defaults to **300s** execution timeout on Hobby (longer tiers up to 800s / 30 min beta apply to Pro/Enterprise). Hobby memory is fixed by the platform (no 4 GB Performance tier override).
 - **Bundle size:** Standard Python Functions have a **500 MB** uncompressed bundle limit (5 GB requires the Large Functions beta `VERCEL_SUPPORT_LARGE_FUNCTIONS=1`).
 - **Temporary storage & filesystem:** Outside `/tmp` (up to **500 MB** instance-local scratch space), the deployment filesystem is **read-only**. `/tmp` is ephemeral, not shared across concurrent instances, and wiped when an instance stops.
@@ -29,7 +31,6 @@
 - **Python runtime:** Vercel Functions support Python **3.12** (default), **3.13**, and **3.14**.
 - **Dependency footprint & native daemons:**
   - NexGuard's local `Backend/requirements.txt` includes `opencv-python-headless` (`cv2` + `numpy` + `numpy.libs` + `PIL` total >190 MB in the local `venv`), `androguard`, `yara-python`, `oletools`, `qrcode`, `flask`, and `waitress`, plus `Backend/feeds/blocklist.txt` (~63.5 MB on disk).
-  - Crucially, **ClamAV** (`clamd` daemon on TCP `127.0.0.1:3310` or `clamscan.exe` plus malware signature databases) is a host-level binary/daemon outside `pip` and is **not available** inside Vercel Python Functions.
   - File/APK scanning also uses an in-process `threading.Lock()` (`scan_lock`) and writes uploads to `uploads_tmp/`, which cannot coordinate across serverless instances or scan >4.5 MB uploads.
 
 ### 1.4 SQLite Durability in Serverless Functions
@@ -65,24 +66,30 @@
 | **URLhaus (abuse.ch)** | Community / analyst threat-sharing feed; `ABUSECH_AUTH_KEY` supported | Follow abuse.ch / Spamhaus data and submission policies | <https://urlhaus.abuse.ch/api/> |
 | **PhishTank (Cisco Talos)** | Commercial and non-commercial permitted under Cisco terms | Descriptive `User-Agent` required; hourly rate limits enforced | <https://phishtank.net/api_info.php>, <https://phishtank.net/terms.php> |
 | **RDAP (Domain Age)** | Governed by IANA bootstrap & per-registry/registrar ToS/AUP | Rate-limited; bulk scraping prohibited; personal registrant fields redacted under GDPR/ICANN | <https://www.iana.org/assignments/rdap-dns/rdap-dns.xhtml> |
+| **CIRCL hashlookup** | Free, best-effort; data is CC-BY | SHA-256 lookup returns known-file catalog context, not malware verdict; NexGuard sends hash only after opt-in | <https://www.circl.lu/services/hashlookup/> |
+| **MalwareBazaar Community API** | Free under fair-use principles; business/for-profit needs may require paid subscription | Auth key required; NexGuard sends SHA-256 only after opt-in and never uploads file bytes | <https://bazaar.abuse.ch/api/>, <https://bazaar.abuse.ch/faq/> |
 
 ---
 
 ## 2. Implemented Architecture & Capability Flags
 
-Because Vercel Hobby cannot run ClamAV, cannot accept 700 MB uploads (4.5 MB cap), and does not provide durable local SQLite persistence, NexGuard deploys to Vercel **strictly as a static frontend (`static_demo`)** via `NexGuard/vercel.json` (`outputDirectory: "Frontend"`) and `NexGuard/.vercelignore` (excluding `Backend/`).
+Because the current project uses a local stateful Flask backend and does not provide a hosted scanning service or durable database, NexGuard deploys to Vercel **strictly as a static frontend (`static_demo`)** via `NexGuard/vercel.json` (`outputDirectory: "Frontend"`) and `NexGuard/.vercelignore` (excluding `Backend/`). In `static_demo` mode, `maxUploadMb` is `0` MiB and binary scanning is disabled.
+
+**Vercel project setup for this repository:** the Git repository root is the parent of the `NexGuard/` application directory. In Vercel Project Settings → Build and Deployment → Root Directory, set the Vercel project Root Directory to `NexGuard`. The `outputDirectory: "Frontend"` path in `vercel.json` is relative to that project root. Vercel documents this monorepo setting in its [Root Directory guide](https://vercel.com/docs/monorepos) (reviewed 2026-12-17).
 
 ### Capability Matrix
 | Capability Flag | Static Vercel Demo (`static_demo`) | Local Desktop Backend (`local_backend`) | Separate Hosted Backend (optional future) |
 |---|---|---|---|
-| `fileScan` / `apkScan` | `false` (disabled; local guidance shown) | `true` (up to `700` MB) | `false` if `NEXGUARD_DISABLE_BINARY_UPLOADS=1` (server returns `403 BINARY_UPLOADS_DISABLED`) |
+| `fileScan` / `apkScan` | `false` (`0` MiB; disabled, local guidance shown) | `true` (`NEXGUARD_MAX_UPLOAD_MB`, `50` MiB default, `100` MiB hard ceiling) | `false` if `NEXGUARD_DISABLE_BINARY_UPLOADS=1` (server returns `403 BINARY_UPLOADS_DISABLED`) |
 | `urlScan` / `qrScan` | `false` (no live API) | `true` | `true` (`qrImageUpload` disabled if uploads disabled) |
 | `complaintsLocalDraft` | `true` (browser-only preview + `.txt` download) | `true` | `true` |
 | `complaintsSubmit` / `accounts` / `support` / `feedback` | `false` (disabled; no durable DB) | `true` (SQLite) | `false` when `NEXGUARD_PERSISTENCE_MODE=none` or `NEXGUARD_DISABLE_COMPLAINTS_STORAGE=1` (server returns `503 PERSISTENCE_UNAVAILABLE`) |
 
+Feedback summaries expose aggregate category counts only. Individual feedback notes are credential-filtered and pruned using `NEXGUARD_FEEDBACK_RETENTION_DAYS` (default 90 days, clamped to 1–365); configure this alongside the other privacy retention settings.
+
 ### Data Flow & Security Boundaries
 - **Static Vercel deployment:** All static assets are served from `Frontend/` with `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/config.js`. No user files, URLs, accounts, or complaint reports leave the browser. Only loopback `?api=` overrides (`localhost`, `127.0.0.1`, `::1`) or same-origin URLs are accepted by `app.js` to prevent open-API-redirect phishing.
-- **Local desktop backend (`http://127.0.0.1:8000`):** Serves `/config.js` and `/api/health` with live `capabilities`, enforces server-side caps, stores hashed tracking tokens and SQLite data locally, and runs ClamAV/YARA/Androguard locally.
+- **Local desktop backend (`http://127.0.0.1:8000`):** Serves `/config.js` and `/api/health` with live `capabilities`, enforces server-side caps, stores hashed tracking tokens and SQLite data locally, and runs YARA/Androguard static checks locally.
 
 ### Server Environment Variables (Values Never Committed)
 - `SECRET_KEY`: Long random session signing secret.
@@ -91,4 +98,27 @@ Because Vercel Hobby cannot run ClamAV, cannot accept 700 MB uploads (4.5 MB cap
 - `NEXGUARD_ADMIN_TOKEN`: Minimum 16-char random secret for `/api/admin/*` routes.
 - `NEXGUARD_DEPLOYMENT_MODE`, `NEXGUARD_MAX_UPLOAD_MB`, `NEXGUARD_DISABLE_BINARY_UPLOADS`, `NEXGUARD_PERSISTENCE_MODE`, `NEXGUARD_DISABLE_COMPLAINTS_STORAGE`: Optional server capability overrides.
 - `NEXGUARD_COMPLAINT_RETENTION_DAYS`: Complaint retention period in days (`1`–`365`, default `90`).
-- `GSB_API_KEY`, `PHISHTANK_API_KEY`, `PHISHTANK_USER_AGENT`, `ABUSECH_AUTH_KEY`: Optional external threat-lookup credentials (non-commercial restriction applies to GSB and OpenPhish community feed).
+- `GSB_API_KEY`, `PHISHTANK_API_KEY`, `PHISHTANK_USER_AGENT`, `ABUSECH_AUTH_KEY`, `MALWAREBAZAAR_AUTH_KEY`: Optional external threat-lookup credentials (non-commercial restriction applies to GSB and OpenPhish community feed). `MALWAREBAZAAR_AUTH_KEY` enables only the consent-gated SHA-256 lookup; it does not enable file uploads.
+
+If you enable the Flask backend in a production environment, set `NEXGUARD_DEPLOYMENT_MODE=production`, a stable `SECRET_KEY` (32+ characters), and `SESSION_COOKIE_SECURE=true`. Production startup now refuses to continue without those settings and rejects `DEBUG=1` / `FLASK_DEBUG=1`. When SQLite persistence is enabled, configure SMTP for account recovery and a random 32+ character `NEXGUARD_ADMIN_TOKEN` for complaint staff access, or explicitly disable complaint storage. This validation does not make SQLite suitable for multi-instance/serverless deployment.
+
+### Metadata & Social Previews (Before Public Launch)
+- Current domain-independent tags in `Frontend/index.html` (`title`, `description`, `og:*`, `twitter:*`) use local preview image `Frontend/nexguard-share.png` (`1200x630`), and `Frontend/app.js` updates `document.title` across hash routes (`#file`, `#url`, etc.). Hash fragments are not sent to social crawlers and do not guarantee separate search-engine indexing.
+- **Required once your real production domain is known:** add `<link rel="canonical" href="https://<your-domain>/">`, `<meta property="og:url" content="https://<your-domain>/">`, and update `og:image` and `twitter:image` to `https://<your-domain>/nexguard-share.png` (many social link scrapers require absolute `https://` image URLs). Never use `127.0.0.1`, `localhost`, or private user/scan/complaint data in metadata.
+
+### 404, Crawlability, HTTPS, and Manual Domain Steps
+- **Custom 404:** `Frontend/404.html` (`noindex`) is served with HTTP `404` by Vercel static hosting (`outputDirectory: "Frontend"`, `framework: null`, no catch-all rewrite) and by Flask for non-`/api/` unknown paths, while `/` and hash routes (`/#file`, `/#url`, `/#qr`, `/#apk`, `/#support`) keep returning HTTP `200` and `/api/*` unknown routes continue returning JSON `404`.
+- **Why `robots.txt` and `sitemap.xml` are skipped now:** No real public production domain is configured, and NexGuard is a hash-routed single-page app (`/` only). Never put `127.0.0.1`, guessed domains, `#` fragment routes, or private `/#history`, `/#account`, or complaint tracking URLs in a sitemap.
+- **Once you configure a real domain and DNS:**
+  1. Point your domain DNS (`A` / `CNAME`) to Vercel (which provisions HTTPS/TLS certificates automatically; do not write a custom TLS server).
+  2. Local development at `http://127.0.0.1:8000` uses plain HTTP; any public production backend API must use `https://` (`app.js` blocks non-loopback `http://` API origins when loaded over `https:`) with `SESSION_COOKIE_SECURE=true` and `NEXGUARD_TRUST_PROXY` configured behind TLS termination.
+  3. Add `Frontend/robots.txt` allowing `/` and disallowing `/api/` (and any future non-public paths), and add `sitemap.xml` only if you introduce real non-hash public HTML pages on that verified production origin.
+
+### Analytics, Search Console & Privacy Prerequisites (Skipped Until Production Domain)
+- **Current status:** Neither Google Analytics nor Google Search Console is installed. This is intentional: NexGuard currently has no verified production domain, collects sensitive security complaints/URLs, and should not run visitor tracking without explicit justification and user consent.
+- **Google Search Console (separate from Analytics):** Wait until your real production domain is live over HTTPS, then verify ownership using DNS TXT record (recommended) or the verified-domain HTML meta tag (`google-site-verification`) / HTML file in `Frontend/`. Never use `127.0.0.1` or preview domains for verification, and do not describe Search Console as synced with Analytics unless a real Search Console <-> GA4 link is configured later.
+- **Google Analytics (optional, disabled by default):** Do not add Analytics unless visitor metrics answer a clear product question. If added later on a public deployment:
+  1. Keep tracking disabled until opt-in consent is granted (and disclose it in the `#privacy` notice).
+  2. Never embed service-account JSON or private API credentials in `Frontend/` or `/config.js`.
+  3. Never include complaint text, tracking references/tokens, OTPs, passwords, email addresses, full submitted URLs, or uploaded filenames/contents in analytics events, URLs, or page titles.
+- **Privacy Policy owner review (`#privacy`):** Before public launch, review jurisdiction-specific requirements (e.g., DPDP Act, GDPR, CCPA/CPRA), set a real operator name and privacy contact email, verify hosting/proxy access-log retention, and verify that self-service account deletion removes data from the actual production database and backups.

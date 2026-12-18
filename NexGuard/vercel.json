@@ -1,8 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "buildCommand": "",
-  "outputDirectory": "Frontend",
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{Backend/.env*,Backend/venv/**,Backend/uploads_tmp/**,Backend/test_*.py,Backend/test_files/**,Backend/*.db*,Backend/*.sqlite*,Backend/scripts/**,docs/**}"
+    }
+  },
+  "buildCommand": "python scripts/build_vercel.py",
   "headers": [
     {
       "source": "/config.js",
@@ -16,7 +20,8 @@
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "X-Frame-Options", "value": "DENY" },
         { "key": "Referrer-Policy", "value": "no-referrer" },
-        { "key": "Permissions-Policy", "value": "geolocation=(), microphone=(), camera=(self)" }
+        { "key": "Permissions-Policy", "value": "geolocation=(), microphone=(), camera=(self)" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'" }
       ]
     }
   ]

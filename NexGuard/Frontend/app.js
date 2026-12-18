@@ -4,10 +4,20 @@ const ALLOWED_EXTENSIONS = new Set([
   'JPG', 'JPEG', 'PNG', 'GIF', 'WEBP', 'BMP', 'ZIP', '7Z', 'RAR', 'TAR', 'GZ',
   'APK', 'EXE', 'MSI', 'DLL', 'MP3', 'MP4', 'HTML', 'JS', 'PY', 'JSON', 'XML', 'ISO', 'JAR', 'BAT', 'CMD', 'SCR', 'VBS', 'PS1', 'DOCM', 'XLSM', 'PPTM'
 ]);
-const routes = ['home', 'file', 'url', 'qr', 'apk', 'history', 'feedback', 'account', 'support'];
+const routes = ['home', 'file', 'url', 'qr', 'apk', 'history', 'feedback', 'account', 'support', 'privacy'];
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { route: 'home', chosenFile: null, chosenApk: null, chosenQr: null, qrStream: null, history: [], toastTimer: null, runId: 0, user: null, accountMode: 'login', accountRevision: 0 };
+const state = { route: 'home', chosenFile: null, chosenApk: null, chosenQr: null, qrStream: null, history: [], historyOffset: 0, historyHasMore: false, historyLoading: false, toastTimer: null, runId: 0, user: null, accountMode: 'login', accountRevision: 0, pendingRegistrationEmail: '' };
+window.addEventListener('load', () => {
+  const loader = $('#appLoader');
+  if (!loader) return;
+  const minLoaderMs = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 0 : 2750;
+  const remainingMs = Math.max(0, minLoaderMs - performance.now());
+  setTimeout(() => {
+    loader.classList.add('app-loader-done');
+    setTimeout(() => loader.remove(), 350);
+  }, remainingMs);
+}, { once: true });
 
 function toast(message) {
   const el = $('#toast');
@@ -18,10 +28,15 @@ function toast(message) {
 }
 
 function renderAccount() {
-  const name = state.user?.name || state.user?.email || 'member';
+  const name = state.user?.username || state.user?.name || state.user?.email || 'member';
   $('#accountNavButton').textContent = state.user ? `Hi, ${name}` : 'Login';
   $('#logoutButton').hidden = !state.user;
   $('#accountNavButton').setAttribute('aria-label', state.user ? `Account for ${name}` : 'Login or register');
+  $('#loginTab').closest('.account-tabs').hidden = Boolean(state.user);
+  $('#accountForm').hidden = Boolean(state.user) || !$('#registrationVerifyFlow').hidden || !$('#passwordResetFlow').hidden;
+  $('#accountSignedInPanel').hidden = !state.user;
+  $('#signedInEmail').textContent = state.user?.email || '';
+  $('#signedInUsername').textContent = state.user?.username || '';
   renderHistory();
 }
 
@@ -42,8 +57,24 @@ function escapeHTML(value) {
   })[ch]);
 }
 
+function safeHttpUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+const HASH_SCROLL_TARGETS = { 'support/faq': '#supportFaqPanel' };
+function readHashSubtarget() {
+  return HASH_SCROLL_TARGETS[window.location.hash.replace(/^#\/?/, '').trim()] || '';
+}
 function readHashRoute() {
-  const candidate = window.location.hash.replace(/^#\/?/, '').trim();
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  const candidate = raw.split('/')[0];
   return routes.includes(candidate) ? candidate : 'home';
 }
 
@@ -52,11 +83,22 @@ const nextFrame = () => new Promise(r => requestAnimationFrame(() => requestAnim
 const pageEl = r => $(`.page[data-page="${r}"]`);
 let shownPage = $('.page.active'), navToken = 0;
 
-function navigate(route, push = true) {
+function scrollToPageTarget(selector) {
+  if (!selector) return;
+  const target = $(selector);
+  if (target) target.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'start' });
+}
+
+function navigate(route, push = true, scrollTarget = '') {
   if (!routes.includes(route)) route = 'home';
-  if (route === state.route) return Promise.resolve();
-  if (push && window.location.hash !== `#${route}`) history.pushState({ route }, '', `#${route}`);
-  return showRoute(route);
+  const hashValue = scrollTarget === '#supportFaqPanel' && route === 'support' ? '#support/faq' : `#${route}`;
+  if (route === state.route) {
+    if (push && window.location.hash !== hashValue) history.pushState({ route }, '', hashValue);
+    scrollToPageTarget(scrollTarget);
+    return Promise.resolve();
+  }
+  if (push && window.location.hash !== hashValue) history.pushState({ route }, '', hashValue);
+  return showRoute(route).then(() => scrollToPageTarget(scrollTarget));
 }
 
 function updateNav(route) {
@@ -68,15 +110,28 @@ function updateNav(route) {
   $('#nav').classList.remove('open');
   const mb = $('#menuButton');
   mb.setAttribute('aria-expanded', 'false'); mb.setAttribute('aria-label', 'Open navigation'); mb.textContent = '☰';
+  window.dispatchEvent(new CustomEvent('nexguard:nav', { detail: { route } }));
 }
 
-// Transition = fade out old page, swap, fade in new page. Never two pages at once, and every
-// step waits for the real animation to finish (no guessed timers). The newest click always wins.
+const ROUTE_TITLES = {
+  home: 'NexGuard — Security Analysis Workspace',
+  file: 'File Scanner — NexGuard',
+  url: 'URL Scanner — NexGuard',
+  qr: 'QR Code Scanner — NexGuard',
+  apk: 'APK Analyzer — NexGuard',
+  history: 'Scan History — NexGuard',
+  feedback: 'Feedback Quality Dashboard — NexGuard',
+  account: 'Account — NexGuard',
+  support: 'Support & Incident Report Draft — NexGuard',
+  privacy: 'Privacy Notice — NexGuard'
+};
+// Keep route changes brief, interruptible, and reduced-motion aware.
 async function showRoute(route, animate = true) {
   route = routes.includes(route) ? route : 'home';
   const next = pageEl(route), cur = shownPage;
   if (!next || (route === state.route && cur === next)) return;
   state.route = route;
+  document.title = ROUTE_TITLES[route] || ROUTE_TITLES.home;
   const token = ++navToken;
   document.body.classList.add('navigating');
   updateNav(route);
@@ -115,17 +170,30 @@ async function showRoute(route, animate = true) {
 
 function syncRouteFromLocation() {
   const route = readHashRoute();
-  if (route !== state.route) showRoute(route);
+  const subtarget = readHashSubtarget();
+  if (route !== state.route) showRoute(route).then(() => scrollToPageTarget(subtarget));
+  else if (subtarget) scrollToPageTarget(subtarget);
 }
 
 /* ---- Home hero: live canvas (network + shield + radar). Replaces the 4K video. ---- */
 const heroVisual = (() => {
   const cv = $('#heroCanvas'), ctx = cv.getContext('2d');
   let w = 0, h = 0, cx = 0, cy = 0, u = 1, nodes = [], pulses = [], edges = [], raf = 0, running = false, t0 = 0, introAt = 0;
-  let canvasPalette = { muted: '#9aa4ba', mutedRgb: '154, 164, 186' };
+  let canvasPalette = {
+    muted: '#9aa4ba', mutedRgb: '154, 164, 186',
+    accent: '#22c55e', accentRgb: '34, 197, 94',
+    info: '#7dd3fc', infoRgb: '125, 211, 252'
+  };
   function refreshCanvasPalette() {
     const css = getComputedStyle(document.body);
-    canvasPalette = { muted: css.getPropertyValue('--muted').trim(), mutedRgb: css.getPropertyValue('--muted-rgb').trim() };
+    canvasPalette = {
+      muted: css.getPropertyValue('--muted').trim() || '#9aa4ba',
+      mutedRgb: css.getPropertyValue('--muted-rgb').trim() || '154, 164, 186',
+      accent: css.getPropertyValue('--accent').trim() || '#22c55e',
+      accentRgb: css.getPropertyValue('--accent-rgb').trim() || '34, 197, 94',
+      info: css.getPropertyValue('--info').trim() || '#7dd3fc',
+      infoRgb: css.getPropertyValue('--info-rgb').trim() || '125, 211, 252'
+    };
   }
   refreshCanvasPalette();
   new MutationObserver(refreshCanvasPalette).observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -166,37 +234,37 @@ const heroVisual = (() => {
       if (n.r) { ctx.globalAlpha = .35 + .25 * Math.sin(t * 2 + n.p); ctx.beginPath(); ctx.arc(pos[i][0], pos[i][1], 6 + 2 * Math.sin(t * 2 + n.p), 0, 6.283); ctx.stroke(); }
     });
     // data packets travelling along links
-    ctx.fillStyle = canvasPalette.muted;
+    ctx.fillStyle = canvasPalette.accent;
     pulses.forEach(q => {
       q.p += .012;
       if (!q.e || q.p >= 1) { q.e = edges[(Math.random() * edges.length) | 0]; q.p = 0; }
       if (!q.e) return;
       const a = pos[q.e[0]], b = pos[q.e[1]];
-      ctx.globalAlpha = .9; ctx.beginPath(); ctx.arc(a[0] + (b[0] - a[0]) * q.p, a[1] + (b[1] - a[1]) * q.p, 2.2, 0, 6.283); ctx.fill();
+      ctx.globalAlpha = .9; ctx.beginPath(); ctx.arc(a[0] + (b[0] - a[0]) * q.p, a[1] + (b[1] - a[1]) * q.p, 2.4, 0, 6.283); ctx.fill();
     });
     // radar rings + sweep
-    ctx.strokeStyle = canvasPalette.muted; ctx.lineWidth = 1;
-    ctx.globalAlpha = .1;[.95, 1.3].forEach(m => { ctx.beginPath(); ctx.arc(cx, cy, u * m, 0, 6.283); ctx.stroke(); });
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(t * .5); ctx.setLineDash([2, 12]); ctx.globalAlpha = .2; ctx.beginPath(); ctx.arc(0, 0, u * 1.45, 0, 6.283); ctx.stroke(); ctx.restore(); ctx.setLineDash([]);
-    ctx.lineWidth = 2; ctx.globalAlpha = .55; ctx.beginPath(); ctx.arc(cx, cy, u * 1.1, t * .9, t * .9 + 1.1); ctx.stroke();
-    ctx.globalAlpha = .22; ctx.beginPath(); ctx.arc(cx, cy, u * 1.1, t * .9 - .5, t * .9); ctx.stroke();
+    ctx.strokeStyle = canvasPalette.info; ctx.lineWidth = 1;
+    ctx.globalAlpha = .14;[.95, 1.3].forEach(m => { ctx.beginPath(); ctx.arc(cx, cy, u * m, 0, 6.283); ctx.stroke(); });
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(t * .5); ctx.setLineDash([2, 12]); ctx.globalAlpha = .24; ctx.beginPath(); ctx.arc(0, 0, u * 1.45, 0, 6.283); ctx.stroke(); ctx.restore(); ctx.setLineDash([]);
+    ctx.lineWidth = 2; ctx.globalAlpha = .62; ctx.beginPath(); ctx.arc(cx, cy, u * 1.1, t * .9, t * .9 + 1.1); ctx.stroke();
+    ctx.globalAlpha = .26; ctx.beginPath(); ctx.arc(cx, cy, u * 1.1, t * .9 - .5, t * .9); ctx.stroke();
     // signal bars left of the shield
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = canvasPalette.accent; ctx.lineWidth = 1.5;
     for (let k = 0; k < 10; k++) {
       const y = cy - u * .45 + k * u * .1, l = u * (.1 + .16 * Math.abs(Math.sin(t * 1.6 + k * .9)));
-      ctx.globalAlpha = .45; ctx.beginPath(); ctx.moveTo(cx - u * .62 - l, y); ctx.lineTo(cx - u * .62, y); ctx.stroke();
+      ctx.globalAlpha = .42; ctx.beginPath(); ctx.moveTo(cx - u * .62 - l, y); ctx.lineTo(cx - u * .62, y); ctx.stroke();
     }
     // shield
     const s = u * .8 / 122, fy = Math.sin(t * 1.1) * 4, intro = Math.min(1, (performance.now() - introAt) / 1400);
     ctx.save(); ctx.translate(cx, cy + fy); ctx.scale(s, s); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-    ctx.globalAlpha = 1; ctx.fillStyle = `rgba(${canvasPalette.mutedRgb},.07)`; ctx.fill(shield);
+    ctx.globalAlpha = 1; ctx.fillStyle = `rgba(${canvasPalette.accentRgb},.08)`; ctx.fill(shield);
     ctx.save(); ctx.clip(shield); const sy = -66 + ((t % 3.2) / 3.2) * 136;
-    const g = ctx.createLinearGradient(0, sy - 18, 0, sy + 18); g.addColorStop(0, `rgba(${canvasPalette.mutedRgb},0)`); g.addColorStop(.5, `rgba(${canvasPalette.mutedRgb},.16)`); g.addColorStop(1, `rgba(${canvasPalette.mutedRgb},0)`);
+    const g = ctx.createLinearGradient(0, sy - 18, 0, sy + 18); g.addColorStop(0, `rgba(${canvasPalette.accentRgb},0)`); g.addColorStop(.5, `rgba(${canvasPalette.accentRgb},.24)`); g.addColorStop(1, `rgba(${canvasPalette.accentRgb},0)`);
     ctx.fillStyle = g; ctx.fillRect(-50, sy - 18, 100, 36); ctx.restore();
-    ctx.strokeStyle = canvasPalette.muted; ctx.lineWidth = 16 / s; ctx.globalAlpha = .04 + .025 * Math.sin(t * 2); ctx.stroke(shield);
-    ctx.lineWidth = 6 / s; ctx.globalAlpha = .2; ctx.stroke(shield);
-    ctx.lineWidth = 2.8 / s; ctx.globalAlpha = .8; ctx.strokeStyle = canvasPalette.muted; ctx.stroke(shield);
-    ctx.lineWidth = 6 / s; ctx.globalAlpha = .75; ctx.setLineDash([90 * intro, 100]); ctx.strokeStyle = canvasPalette.muted; ctx.stroke(tick); ctx.setLineDash([]);
+    ctx.strokeStyle = canvasPalette.accent; ctx.lineWidth = 16 / s; ctx.globalAlpha = .06 + .03 * Math.sin(t * 2); ctx.stroke(shield);
+    ctx.lineWidth = 6 / s; ctx.globalAlpha = .24; ctx.stroke(shield);
+    ctx.lineWidth = 2.8 / s; ctx.globalAlpha = .88; ctx.strokeStyle = canvasPalette.info; ctx.stroke(shield);
+    ctx.lineWidth = 6 / s; ctx.globalAlpha = .9; ctx.setLineDash([90 * intro, 100]); ctx.strokeStyle = canvasPalette.accent; ctx.stroke(tick); ctx.setLineDash([]);
     ctx.restore(); ctx.globalAlpha = 1;
   }
   function frame(now) { if (!running) return; draw((now - t0) / 1000); raf = requestAnimationFrame(frame); }
@@ -219,8 +287,9 @@ window.addEventListener('popstate', syncRouteFromLocation);
 document.addEventListener('click', event => {
   const routeControl = event.target.closest('[data-route]');
   if (routeControl) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1) return;
     event.preventDefault();
-    navigate(routeControl.dataset.route);
+    navigate(routeControl.dataset.route, true, routeControl.dataset.scrollTarget || '');
     return;
   }
   const button = event.target.closest('button');
@@ -242,6 +311,24 @@ $('#menuButton').addEventListener('click', () => {
   $('#menuButton').setAttribute('aria-expanded', String(isOpen));
   $('#menuButton').setAttribute('aria-label', isOpen ? 'Close navigation' : 'Open navigation');
   $('#menuButton').textContent = isOpen ? '×' : '☰';
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && $('#nav')?.classList.contains('open')) {
+    $('#nav').classList.remove('open');
+    $('#menuButton').setAttribute('aria-expanded', 'false');
+    $('#menuButton').setAttribute('aria-label', 'Open navigation');
+    $('#menuButton').textContent = '☰';
+    $('#menuButton').focus();
+  }
+});
+document.addEventListener('click', event => {
+  const nav = $('#nav');
+  if (nav?.classList.contains('open') && !nav.contains(event.target) && !$('#menuButton')?.contains(event.target)) {
+    nav.classList.remove('open');
+    $('#menuButton').setAttribute('aria-expanded', 'false');
+    $('#menuButton').setAttribute('aria-label', 'Open navigation');
+    $('#menuButton').textContent = '☰';
+  }
 });
 
 $('#themeButton').addEventListener('click', () => {
@@ -284,13 +371,21 @@ function runReveal(page) {
 function validateSelectedFile(file, expectedKind = 'general') {
   if (!file) return false;
   const maxMb = Number(capabilities.maxUploadMb) || 0;
+  if (!capabilities.capabilitiesConfirmed) {
+    toast('Upload limit could not be confirmed from the backend yet. Check that the local NexGuard server is running.');
+    return false;
+  }
   if (maxMb <= 0 || (expectedKind === 'apk' ? !capabilities.apkScan : !capabilities.fileScan)) {
     toast('Binary uploads are disabled in this hosted view. Run NexGuard locally for file and APK scanning.');
     return false;
   }
   const extension = getExtension(file.name);
+  if (file.size <= 0) {
+    toast('The selected file is empty (0 bytes). Choose a non-empty file.');
+    return false;
+  }
   if (file.size > maxMb * 1024 * 1024) {
-    toast(`This file is larger than the ${maxMb} MB limit (${formatSize(file.size)}).`);
+    toast(`This file exceeds the ${maxMb} MB limit (${formatSize(file.size)}).`);
     return false;
   }
   if (expectedKind === 'apk' && extension !== 'APK') {
@@ -373,7 +468,15 @@ const apkDropZone = $('#apkDropZone');
 apkDropZone.addEventListener('drop', event => {
   const file = event.dataTransfer.files[0];
   if (!file) return;
-  if (!validateSelectedFile(file, 'apk')) { state.chosenApk = null; return; }
+  if (!validateSelectedFile(file, 'apk')) {
+    state.chosenApk = null;
+    $('#apkInput').value = '';
+    $('#apkSelectedName').textContent = 'No APK selected';
+    $('#apkFileName').textContent = 'Not selected';
+    $('#apkSize').textContent = '—';
+    $('#apkResult').hidden = true;
+    return;
+  }
   state.chosenApk = file;
   $('#apkInput').value = '';
   $('#apkSelectedName').textContent = file.name;
@@ -387,9 +490,10 @@ function riskClassForLevel(level) {
   const value = String(level || 'UNDETERMINED').toUpperCase();
   return ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(value) ? value.toLowerCase() : 'undetermined';
 }
-function addHistory(name, type, status = 'Basic checks only', riskLevel = 'UNDETERMINED') {
+function addHistory(name, type, status = 'Basic checks only', riskLevel = 'UNDETERMINED', meta = {}) {
   state.history.unshift({
     name: String(name), type, status, riskLevel,
+    externalConsented: meta.externalConsented === true ? true : (meta.externalConsented === false ? false : null),
     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   });
   renderHistory();
@@ -397,6 +501,7 @@ function addHistory(name, type, status = 'Basic checks only', riskLevel = 'UNDET
 function renderHistory() {
   const rows = state.history;
   populateComplaintScanOptions();
+  populateSupportScanOptions();
   const bodies = [$('#historyTable'), $('#recentTable')];
   $('#historyCount').textContent = String(rows.length);
   bodies.forEach(body => {
@@ -407,11 +512,15 @@ function renderHistory() {
       td.textContent = body.id === 'recentTable' ? 'No activity yet. Start with a file or URL.' : 'No submissions yet. Use a scanner to add a report.';
       tr.appendChild(td); body.appendChild(tr); return;
     }
-    rows.slice(0, body.id === 'recentTable' ? 4 : 100).forEach(item => {
+    rows.slice(0, body.id === 'recentTable' ? 4 : rows.length).forEach(item => {
       const tr = document.createElement('tr');
       const name = document.createElement('td'); name.textContent = item.name;
       const type = document.createElement('td'); const typePill = document.createElement('span');
-      typePill.className = 'type-pill'; typePill.textContent = item.type; type.appendChild(typePill);
+      typePill.className = 'type-pill';
+      typePill.textContent = item.externalConsented === true
+        ? `${item.type} · External`
+        : (item.externalConsented === false && (item.type === 'URL' || item.type === 'QR') ? `${item.type} · Local` : item.type);
+      type.appendChild(typePill);
       const status = document.createElement('td'); const statusPill = document.createElement('span');
       statusPill.className = `state-pill risk-${riskClassForLevel(item.riskLevel)}`; statusPill.textContent = item.status; status.appendChild(statusPill);
       const time = document.createElement('td');
@@ -431,6 +540,16 @@ function renderHistory() {
   if ($('#historyDetailResult') && !state.user) $('#historyDetailResult').hidden = true;
   $('#historyStoredLabel').textContent = state.user ? 'Saved to your account' : 'This tab only';
   $('#historyFinePrint').textContent = state.user ? 'Your saved scan history is private to your account and retained up to 90 days. Click View to reopen a report.' : 'Guest history stays in memory while this page stays open.';
+  const more = $('#loadMoreHistoryButton');
+  if (more) more.hidden = !state.user || !state.historyHasMore;
+}
+
+function showHistorySkeleton() {
+  const body = $('#historyTable');
+  if (!body) return;
+  body.setAttribute('aria-busy', 'true');
+  body.innerHTML = Array.from({ length: 4 }, () => '<tr class="skeleton-row" aria-hidden="true"><td><i></i></td><td><i></i></td><td><i></i></td><td><i></i></td></tr>').join('');
+  $('#historyLive').textContent = 'Loading saved scan history…';
 }
 
 async function openSavedScan(scanId) {
@@ -439,7 +558,7 @@ async function openSavedScan(scanId) {
   if (el) {
     el.hidden = false;
     el.dataset.tone = 'idle';
-    el.innerHTML = '<div class="rp-busy"><div class="rp-spinner"></div><div><h2>Loading saved report…</h2><p>Fetching per-check coverage and findings.</p></div></div>';
+    el.innerHTML = '<div class="rp-busy" role="status" aria-live="polite"><div class="rp-spinner" aria-hidden="true"></div><div><h2>Loading saved report…</h2><p>Fetching per-check coverage and findings.</p></div></div>';
   }
   try {
     const data = await apiRequest(`/api/scans/${encodeURIComponent(scanId)}`);
@@ -451,7 +570,8 @@ async function openSavedScan(scanId) {
 }
 function setBusyUI(on) {
   state.busy = on; document.body.classList.toggle('scanning', on);
-  ['#scanFileButton', '#checkUrlButton', '#analyzeApkButton', '#scanQrImageButton'].forEach(s => { const b = $(s); if (b) { if (!b.dataset.idleMarkup) b.dataset.idleMarkup = b.innerHTML; b.disabled = on; b.setAttribute('aria-busy', String(on)); if (on) b.textContent = 'Scanning…'; else b.innerHTML = b.dataset.idleMarkup; } });
+  ['#scanFileButton', '#checkUrlButton', '#analyzeApkButton', '#scanQrImageButton'].forEach(s => { const b = $(s); if (b) { if (!b.dataset.idleMarkup) b.dataset.idleMarkup = b.innerHTML; b.disabled = on; b.setAttribute('aria-busy', String(on)); if (on) b.innerHTML = '<span class="button-spinner" aria-hidden="true"></span>Scanning…'; else b.innerHTML = b.dataset.idleMarkup; } });
+  if (!on) applyCapabilitiesUI();
 }
 /* ---- Backend connection & explicit capability flags. ---- */
 const DEFAULT_API_BASE = 'http://127.0.0.1:8000';
@@ -462,35 +582,50 @@ function resolveSafeApiBase() {
       const parsed = new URL(param, location.href);
       const isLoopback = ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
       if (['http:', 'https:'].includes(parsed.protocol) && (isLoopback || parsed.origin === location.origin)) {
+        if (location.protocol === 'https:' && parsed.protocol !== 'https:' && !isLoopback) return '';
         return parsed.origin;
       }
     } catch { /* ignore invalid ?api= override */ }
   }
-  if (typeof window.NEXGUARD_API === 'string') return window.NEXGUARD_API.trim().replace(/\/$/, '');
+  if (typeof window.NEXGUARD_API === 'string') {
+    const raw = window.NEXGUARD_API.trim().replace(/\/$/, '');
+    if (!raw) return '';
+    try {
+      const parsed = new URL(raw, location.href);
+      const isLoopback = ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
+      if (location.protocol === 'https:' && parsed.protocol !== 'https:' && !isLoopback) return '';
+      if (['http:', 'https:'].includes(parsed.protocol)) return parsed.origin;
+    } catch { return ''; }
+  }
   return location.protocol === 'file:' ? DEFAULT_API_BASE : '';
 }
 const API_BASE = resolveSafeApiBase();
 const capabilities = Object.assign(
   {
+    capabilitiesConfirmed: false,
     mode: API_BASE ? 'local_backend' : 'static_demo',
     apiConfigured: Boolean(API_BASE),
-    fileScan: Boolean(API_BASE),
-    apkScan: Boolean(API_BASE),
+    fileScan: false,
+    apkScan: false,
     urlScan: Boolean(API_BASE),
     qrScan: Boolean(API_BASE),
-    qrImageUpload: Boolean(API_BASE),
+    qrImageUpload: false,
     accounts: Boolean(API_BASE),
     complaintsSubmit: Boolean(API_BASE),
     complaintsLocalDraft: true,
     support: Boolean(API_BASE),
     feedback: Boolean(API_BASE),
-    maxUploadMb: API_BASE ? 700 : 0,
+    maxUploadMb: 0,
+    maxUploadCeilingMb: 100,
+    qrMaxUploadMb: 0,
     persistence: API_BASE ? 'sqlite_local' : 'none',
+    externalProviders: null,
   },
   window.NEXGUARD_CAPABILITIES || {}
 );
 if (!API_BASE) {
   Object.assign(capabilities, {
+    capabilitiesConfirmed: true,
     mode: 'static_demo',
     apiConfigured: false,
     fileScan: false,
@@ -504,25 +639,39 @@ if (!API_BASE) {
     support: false,
     feedback: false,
     maxUploadMb: 0,
+    qrMaxUploadMb: 0,
     persistence: 'none',
+    externalProviders: null,
   });
 }
 function applyCapabilitiesUI() {
   const banner = $('#deploymentCapabilityBanner');
   const isStatic = !capabilities.apiConfigured || capabilities.mode === 'static_demo';
-  const uploadsOff = !capabilities.fileScan || !capabilities.apkScan;
+  const confirmed = Boolean(capabilities.capabilitiesConfirmed);
+  const maxMb = confirmed ? (Number(capabilities.maxUploadMb) || 0) : 0;
+  const uploadsAllowed = confirmed && maxMb > 0;
+  const fileScanOn = uploadsAllowed && Boolean(capabilities.fileScan);
+  const apkScanOn = uploadsAllowed && Boolean(capabilities.apkScan);
+  const cloudFileConsent = Boolean(capabilities.hostedRuntime && capabilities.externalProviders?.metadefender?.configured);
+  if ($('#fileCloudConsentRow')) $('#fileCloudConsentRow').hidden = !cloudFileConsent;
+  if ($('#apkCloudConsentRow')) $('#apkCloudConsentRow').hidden = !cloudFileConsent;
+  const qrScanOn = confirmed && Boolean(capabilities.qrScan);
+  const uploadsOff = !fileScanOn || !apkScanOn;
   const complaintsOff = !capabilities.complaintsSubmit;
   if (banner) {
     if (isStatic) {
       banner.hidden = false;
-      banner.innerHTML = '<span class="note-mark">i</span><p><strong>Static Vercel demo:</strong> Binary file/APK uploads, live URL/QR scans, accounts, and saved complaint tracking are disabled here because no durable backend is attached. You can still prepare, copy, and download plain-text incident drafts locally or open <code>?preview</code> for sample scan reports. For full 700 MB local ClamAV/YARA/APK scanning, run NexGuard locally via <code>start_nexguard.bat</code>.</p>';
+      banner.innerHTML = '<span class="note-mark">i</span><p><strong>Static Vercel demo:</strong> Binary file/APK uploads are disabled here (0 MB; no scanning backend or durable storage). Live URL/QR scans, accounts, and saved complaint tracking are also disabled. You can still prepare, copy, and download plain-text incident drafts locally or open <code>?preview</code> for sample scan reports. Run NexGuard locally via <code>start_nexguard.bat</code> for local static checks.</p>';
+    } else if (!confirmed) {
+      banner.hidden = false;
+      banner.innerHTML = '<span class="note-mark">i</span><p><strong>Backend capabilities unconfirmed:</strong> File and APK uploads fail closed until <code>/api/health</code> confirms the active backend policy.</p>';
     } else if (uploadsOff || complaintsOff) {
       banner.hidden = false;
       const disabledParts = [
         uploadsOff ? 'file/APK binary uploads' : '',
         complaintsOff ? 'server-side complaint saving' : ''
       ].filter(Boolean).join(' and ');
-      banner.innerHTML = `<span class="note-mark">i</span><p><strong>Hosted capability limits:</strong> ${escapeHTML(disabledParts)} disabled in this hosted deployment. Run NexGuard locally (<code>start_nexguard.bat</code>) for full 700 MB ClamAV/YARA/APK scanning.</p>`;
+      banner.innerHTML = `<span class="note-mark">i</span><p><strong>Hosted capability limits:</strong> ${escapeHTML(disabledParts)} disabled in this hosted deployment. Run NexGuard locally (<code>start_nexguard.bat</code>) for local YARA and APK static checks.</p>`;
     } else {
       banner.hidden = true;
       banner.replaceChildren();
@@ -536,34 +685,86 @@ function applyCapabilitiesUI() {
     if (!enabled) btn.textContent = disabledLabel;
     else if (!state.busy) btn.innerHTML = btn.dataset.enabledMarkup;
   };
-  toggleBtn('#scanFileButton', capabilities.fileScan, 'Local desktop required for file scan');
-  toggleBtn('#analyzeApkButton', capabilities.apkScan, 'Local desktop required for APK scan');
+  toggleBtn('#scanFileButton', fileScanOn, isStatic || !confirmed ? 'Local backend required for file scan' : 'File uploads disabled in hosted mode');
+  toggleBtn('#analyzeApkButton', apkScanOn, isStatic || !confirmed ? 'Local backend required for APK scan' : 'APK uploads disabled in hosted mode');
   toggleBtn('#checkUrlButton', capabilities.urlScan, 'Backend required for URL scan');
-  toggleBtn('#scanQrImageButton', capabilities.qrScan && capabilities.qrImageUpload, 'Local/backend required for QR upload');
-  if ($('#startQrCameraButton')) $('#startQrCameraButton').disabled = !capabilities.qrScan;
-  if ($('#fileInput')) $('#fileInput').disabled = !capabilities.fileScan;
-  if ($('#apkInput')) $('#apkInput').disabled = !capabilities.apkScan;
-  if ($('#qrInput')) $('#qrInput').disabled = !(capabilities.qrScan && capabilities.qrImageUpload);
+  toggleBtn('#scanQrImageButton', qrScanOn, 'Backend required for QR checks');
+  if ($('#startQrCameraButton')) $('#startQrCameraButton').disabled = !qrScanOn;
+  if ($('#fileInput')) $('#fileInput').disabled = !fileScanOn;
+  if ($('#apkInput')) $('#apkInput').disabled = !apkScanOn;
+  if ($('#qrInput')) $('#qrInput').disabled = !qrScanOn;
   if ($('#accountSubmitButton')) $('#accountSubmitButton').disabled = !capabilities.accounts;
   if ($('#forgotPasswordLink')) $('#forgotPasswordLink').hidden = !capabilities.accounts || state.accountMode === 'register';
   if ($('#supportSubmitButton')) $('#supportSubmitButton').disabled = !capabilities.support;
   if ($('#trackSubmitButton')) $('#trackSubmitButton').disabled = !capabilities.complaintsSubmit;
+  const limitLabel = uploadsAllowed ? `${maxMb} MB` : (isStatic ? '0 MB (Disabled in hosted view)' : 'Unconfirmed (0 MB)');
+  if ($('#fileDropLimit')) {
+    $('#fileDropLimit').innerHTML = uploadsAllowed
+      ? `Maximum file size: <strong>${escapeHTML(limitLabel)}</strong>`
+      : `Binary file uploads: <strong>${escapeHTML(limitLabel)}</strong>`;
+  }
+  if ($('#fileMetaLimit')) $('#fileMetaLimit').textContent = limitLabel;
+  if ($('#apkMetaLimit')) $('#apkMetaLimit').textContent = limitLabel;
+  if ($('#apkDropLimit')) {
+    $('#apkDropLimit').innerHTML = uploadsAllowed
+      ? `Maximum APK size: <strong>${escapeHTML(limitLabel)}</strong>`
+      : `APK uploads: <strong>${escapeHTML(limitLabel)}</strong>`;
+  }
+  if ($('#qrDropLimit')) {
+    $('#qrDropLimit').innerHTML = qrScanOn
+      ? 'Maximum image size: <strong>8 MB</strong> (decoded in this browser; never uploaded)'
+      : 'QR checks require a confirmed backend; QR images are never uploaded.';
+  }
+  if ($('#fileLimitFinePrint')) {
+    const ceiling = Number(capabilities.maxUploadCeilingMb) || 100;
+    $('#fileLimitFinePrint').textContent = uploadsAllowed
+      ? `The backend runs static checks and deletes temporary uploads after scanning. Active limit: ${limitLabel} (hard ceiling: ${ceiling} MB; subject to host memory, disk, and scan-time limits).`
+      : 'Binary file and APK uploads are disabled unless a confirmed local backend is active (0 MB in static/Vercel views).';
+  }
+  const extProviders = capabilities.externalProviders;
+  if (extProviders) {
+    const names = [];
+    if (extProviders.safeBrowsing?.configured) names.push('Google Safe Browsing');
+    if (extProviders.phishtank?.configured) names.push('PhishTank');
+    if (extProviders.rdap?.configured) names.push('RDAP (domain age)');
+    const unconfigured = [];
+    if (!extProviders.safeBrowsing?.configured) unconfigured.push('Google Safe Browsing');
+    if (!extProviders.phishtank?.configured) unconfigured.push('PhishTank');
+    const localNote = extProviders.localBlocklist?.configured
+      ? `Local threat feed loaded (${Number(extProviders.localBlocklist.count) || 0} entries).`
+      : 'Local threat feed is not loaded.';
+    const providerText = `External lookups run only after you opt in. Configured providers: ${names.length ? names.join(', ') : 'None'}${unconfigured.length ? ` (not configured: ${unconfigured.join(', ')})` : ''}. ${localNote}`;
+    if ($('#urlProviderStatusHint')) $('#urlProviderStatusHint').textContent = providerText;
+    if ($('#qrProviderStatusHint')) $('#qrProviderStatusHint').textContent = providerText;
+  } else if (isStatic) {
+    if ($('#urlProviderStatusHint')) $('#urlProviderStatusHint').textContent = 'Static demo mode: live URL lookups and local threat lists are disabled here. Run NexGuard locally via start_nexguard.bat for URL inspection.';
+    if ($('#qrProviderStatusHint')) $('#qrProviderStatusHint').innerHTML = 'Static demo mode: live QR URL checks need a configured backend. Images remain in your browser and are never uploaded. <a class="text-link" href="#privacy" data-route="privacy">Privacy &amp; QR policy →</a>';
+  }
+  const setCapNote = (sel, enabled, msg) => {
+    const node = $(sel);
+    if (!node) return;
+    node.hidden = enabled;
+    node.textContent = enabled ? '' : msg;
+  };
+  setCapNote('#accountCapabilityNote', Boolean(capabilities.accounts), 'Accounts and login are disabled in static demo mode (no server database configured).');
+  setCapNote('#supportCapabilityNote', Boolean(capabilities.support), 'Support message saving is disabled in static demo mode. Use the draft builder on the left to download a local report.');
+  setCapNote('#feedbackCapabilityNote', Boolean(capabilities.feedback), 'Feedback storage and aggregate metrics are disabled in static demo mode.');
   const adminPanel = $('.complaint-admin-panel');
   if (adminPanel) adminPanel.hidden = !capabilities.complaintsSubmit;
-  if (!capabilities.fileScan && $('#fileResult') && $('#fileResult').hidden) {
-    renderResultError('FILE', 'File uploads are disabled in this hosted view (Vercel Functions limit request bodies to 4.5 MB, lack ClamAV, and have no durable disk).', {
+  if (!fileScanOn && $('#fileResult') && $('#fileResult').hidden && (isStatic || confirmed)) {
+    renderResultError('FILE', 'File uploads are disabled in this hosted view (0 MB; there is no scanning backend or durable disk).', {
       error_code: 'BINARY_UPLOADS_DISABLED',
       next_actions: [
-        'Run NexGuard locally on your computer with start_nexguard.bat for up to 700 MB ClamAV, YARA, archive, and macro checks.',
+        'Run NexGuard locally on your computer with start_nexguard.bat for YARA, archive, and macro checks.',
         'Or open ?preview in the address bar to inspect sample report layouts.'
       ]
     });
   }
-  if (!capabilities.apkScan && $('#apkResult') && $('#apkResult').hidden) {
-    renderResultError('APK', 'APK uploads are disabled in this hosted view.', {
+  if (!apkScanOn && $('#apkResult') && $('#apkResult').hidden && (isStatic || confirmed)) {
+    renderResultError('APK', 'APK uploads are disabled in this hosted view (0 MB).', {
       error_code: 'BINARY_UPLOADS_DISABLED',
       next_actions: [
-        'Run NexGuard locally on your computer with start_nexguard.bat for static Androguard, ClamAV, and YARA APK analysis.'
+        'Run NexGuard locally on your computer with start_nexguard.bat for static Androguard and YARA APK analysis.'
       ]
     });
   }
@@ -584,12 +785,15 @@ function backendDownError() {
       ]
     });
   }
+  const isCrossOriginLocal = location.protocol === 'file:' || location.origin !== API_BASE;
   return Object.assign(new Error(BACKEND_DOWN), {
     network: true,
     error_code: 'BACKEND_UNREACHABLE',
     next_actions: [
       `Expected API base URL: ${API_BASE}`,
-      'Start the backend using start_nexguard.bat (or run "python main.py" inside NexGuard/Backend).',
+      isCrossOriginLocal
+        ? 'You opened the frontend outside the backend origin (file:// or a separate local server); browser CORS blocks requests unless ALLOWED_ORIGIN is configured.'
+        : 'Start the backend using start_nexguard.bat (or run "python main.py" inside NexGuard/Backend).',
       'Open http://127.0.0.1:8000 in your browser for the full backend-served workspace.'
     ]
   });
@@ -618,12 +822,62 @@ async function apiRequest(path, options = {}) {
   }
   return data;
 }
+function apiUpload(path, formData, onProgress, headers = {}) {
+  return new Promise((resolve, reject) => {
+    if (!API_BASE) { const error = backendDownError(); toast(error.message); reject(error); return; }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE}${path}`);
+    xhr.withCredentials = true;
+    Object.entries(headers).forEach(([name, value]) => xhr.setRequestHeader(name, value));
+    xhr.upload.addEventListener('progress', event => {
+      if (event.lengthComputable && event.total > 0) onProgress(Math.round(event.loaded / event.total * 100));
+    });
+    xhr.addEventListener('error', () => reject(Object.assign(new Error(BACKEND_DOWN), { network: true })));
+    xhr.addEventListener('load', () => {
+      let data;
+      try { data = JSON.parse(xhr.responseText); } catch { reject(Object.assign(new Error('BAD_JSON'), { status: xhr.status })); return; }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(Object.assign(new Error(typeof data?.error === 'string' ? data.error : 'The request could not be completed.'), { status: xhr.status, error_code: data?.error_code || null }));
+        return;
+      }
+      resolve(data);
+    });
+    xhr.send(formData);
+  });
+}
+function uploadProgressMarkup(label) {
+  return `<div class="upload-progress"><div class="upload-progress-head"><span>${label}</span><span class="upload-progress-value">0%</span></div><div class="progress-track" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div><div class="upload-progress-status" role="status" aria-live="polite">Preparing upload…</div></div>`;
+}
+function updateUploadProgress(el, percent) {
+  const bar = el.querySelector('[role="progressbar"]');
+  if (!bar) return;
+  bar.setAttribute('aria-valuenow', String(percent));
+  bar.querySelector('span').style.width = `${percent}%`;
+  el.querySelector('.upload-progress-value').textContent = `${percent}%`;
+  el.querySelector('.upload-progress-status').textContent = percent >= 100 ? 'Upload complete. Waiting for scan results…' : `Uploading file: ${percent}%`;
+}
 function friendlyError(err) {
   if (err.message === 'BAD_JSON') return 'The server sent an answer we could not read. Please try again later.';
-  if (err.status === 413) return `This file is too large. The limit is ${Number(capabilities.maxUploadMb) || 700} MB.`;
+  if (err.error_code === 'USERNAME_TAKEN') return 'That username is already in use. Choose a different username and try again.';
+  if (err.error_code === 'EMAIL_ALREADY_REGISTERED') return 'This email already has a NexGuard account. Log in or use password reset.';
+  if (err.status === 409) return err.message || 'Those account details are already in use. Check the email and username, then try again.';
+  if (err.status === 413) {
+    if (err.error_code === 'QR_IMAGE_TOO_LARGE' || (typeof err.message === 'string' && err.message.trim())) {
+      return err.message;
+    }
+    const cap = Number(capabilities.maxUploadMb) || 0;
+    return cap > 0 ? `This file is too large. The limit is ${cap} MB.` : 'This upload exceeds the server size limit.';
+  }
   if (err.status === 429) return err.message || 'Too many requests. Please wait a moment and try again.';
   if (err.network) return BACKEND_DOWN;
-  if (err.status >= 500) return 'The server had a problem. Please try again later.';
+  if (err.status === 503 && ['EMAIL_NOT_CONFIGURED', 'EMAIL_DELIVERY_FAILED', 'PERSISTENCE_UNAVAILABLE'].includes(err.error_code)) {
+    return err.message || 'This service is temporarily unavailable. Please try again later.';
+  }
+  if (err.status >= 500) {
+    const reference = /^[A-Z]{2,5}-[A-F0-9]{10}$/.test(err.diagnostics_id || '')
+      ? ` Reference: ${err.diagnostics_id}.` : '';
+    return `The server had a problem. Please try again later.${reference}`;
+  }
   if (err.status) return err.message;
   return 'We cannot reach the NexGuard server. Make sure it is running, then try again.';
 }
@@ -634,25 +888,73 @@ function historyStatusForScan(s) {
   }
   return statusText(s.status);
 }
-async function loadServerHistory() {
-  if (!state.user) { renderHistory(); return; }
-  const d = await apiRequest('/api/scans?limit=100');
-  state.history = (Array.isArray(d.scans) ? d.scans : []).map(s => ({ scanId: s.scan_id, name: s.target_name, type: s.target_type === 'URL' ? 'URL' : s.target_type === 'APK' ? 'APK' : getExtension(s.target_name), targetType: s.target_type, status: historyStatusForScan(s), rawStatus: s.status, riskLevel: s.risk_level || (s.status === 'threat_detected' ? 'HIGH' : 'UNDETERMINED'), sha256: s.sha256 || '', scannedAt: s.scanned_at || '', partialResult: Boolean(s.partial_result), coverage: s.coverage || null, indicators: Array.isArray(s.indicators) ? s.indicators : [], time: new Date(s.last_seen_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
-  renderHistory();
+async function loadServerHistory({ append = false, announce = true } = {}) {
+  if (!state.user) { renderHistory(); if (announce) $('#historyLive').textContent = 'Showing scan history from this browser tab.'; return; }
+  if (state.historyLoading) return;
+  state.historyLoading = true;
+  if (!append) showHistorySkeleton();
+  else { const b = $('#loadMoreHistoryButton'); b.disabled = true; b.textContent = 'Loading…'; }
+  try {
+    const offset = append ? state.historyOffset : 0;
+    const d = await apiRequest(`/api/scans?limit=30&offset=${offset}`);
+    const page = (Array.isArray(d.scans) ? d.scans : []).map(s => ({ scanId: s.scan_id, name: s.target_name, type: s.target_type === 'URL' ? 'URL' : s.target_type === 'APK' ? 'APK' : s.target_type === 'QR' ? 'QR' : getExtension(s.target_name), targetType: s.target_type, externalConsented: s.external_lookups ? Boolean(s.external_lookups.consented) : null, status: historyStatusForScan(s), rawStatus: s.status, riskLevel: s.risk_level || (s.status === 'threat_detected' ? 'HIGH' : 'UNDETERMINED'), sha256: s.sha256 || '', scannedAt: s.scanned_at || '', partialResult: Boolean(s.partial_result), coverage: s.coverage || null, indicators: Array.isArray(s.indicators) ? s.indicators : [], time: new Date(s.last_seen_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
+    state.history = append ? [...state.history, ...page] : page;
+    state.historyOffset = offset + page.length;
+    state.historyHasMore = Boolean(d.has_more);
+    renderHistory();
+    $('#historyTable').removeAttribute('aria-busy');
+    if (announce) $('#historyLive').textContent = append ? `Loaded ${page.length} more scans.` : `Loaded ${page.length} saved scans.`;
+  } catch (err) {
+    $('#historyTable').removeAttribute('aria-busy');
+    if (!append) renderHistory();
+    $('#historyLive').textContent = 'Could not refresh saved scan history.';
+    throw err;
+  } finally {
+    state.historyLoading = false;
+    const b = $('#loadMoreHistoryButton'); if (b) { b.disabled = false; b.textContent = 'Load more'; }
+  }
+}
+
+$('#refreshHistoryButton')?.addEventListener('click', async () => {
+  const button = $('#refreshHistoryButton'); button.disabled = true; button.setAttribute('aria-busy', 'true'); button.innerHTML = '<span class="button-spinner" aria-hidden="true"></span>Refreshing…';
+  try { await loadServerHistory(); }
+  catch (err) { toast(friendlyError(err)); }
+  finally { button.disabled = false; button.removeAttribute('aria-busy'); button.textContent = 'Refresh'; }
+});
+$('#loadMoreHistoryButton')?.addEventListener('click', () => loadServerHistory({ append: true }).catch(err => toast(friendlyError(err))));
+const historySentinel = $('#historyMoreSentinel');
+if (historySentinel && 'IntersectionObserver' in window) {
+  const historyObserver = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting) && state.route === 'history' && state.user && state.historyHasMore && !state.historyLoading) {
+      loadServerHistory({ append: true }).catch(err => toast(friendlyError(err)));
+    }
+  }, { rootMargin: '180px' });
+  historyObserver.observe(historySentinel);
+}
+const historyScroll = $('.history-panel .table-scroll');
+if (historyScroll) {
+  let touchStartY = 0;
+  historyScroll.addEventListener('touchstart', event => { if (historyScroll.scrollTop <= 0) touchStartY = event.touches[0]?.clientY || 0; }, { passive: true });
+  historyScroll.addEventListener('touchmove', event => { const y = event.touches[0]?.clientY || 0; if (touchStartY && y - touchStartY > 10 && historyScroll.scrollTop <= 0) event.preventDefault(); }, { passive: false });
+  historyScroll.addEventListener('touchend', event => {
+    const endY = event.changedTouches[0]?.clientY || 0;
+    if (touchStartY && endY - touchStartY > 72 && historyScroll.scrollTop <= 0 && state.route === 'history') $('#refreshHistoryButton')?.click();
+    touchStartY = 0;
+  }, { passive: true });
 }
 async function serverCheck(o) {
   setBusyUI(true);
   const el = o.resultEl; el.hidden = false; el.dataset.tone = 'idle';
-  el.innerHTML = '<div class="rp-busy"><div class="rp-spinner"></div><div><h2>Checking on the server…</h2><p>Please wait. Large files can take a little longer.</p></div></div>';
+  el.innerHTML = '<div class="rp-busy" role="status" aria-live="polite"><div class="rp-spinner" aria-hidden="true"></div><div><h2>Checking on the server…</h2><p>Please wait. Large files can take a little longer.</p></div></div>';
   try {
     let data;
     if (o.kind === 'URL') data = await apiRequest('/api/scan/url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: o.url, allow_external_lookups: o.allowExternalLookups === true }) });
-    else { const fd = new FormData(); fd.append('file', o.file, o.file.name); data = await apiRequest(`/api/scan/${o.kind === 'APK' ? 'apk' : 'file'}`, { method: 'POST', body: fd }); }
+    else { const fd = new FormData(); fd.append('file', o.file, o.file.name); fd.append('allow_external_lookups', o.allowExternalLookups === true ? 'true' : 'false'); fd.append('allow_file_sharing', o.allowFileSharing === true ? 'true' : 'false'); el.insertAdjacentHTML('beforeend', uploadProgressMarkup('Sending file securely')); const hosted = capabilities.hostedRuntime === true; data = await apiUpload(`/api/scan/${o.kind === 'APK' ? 'apk' : 'file'}`, hosted ? o.file : fd, value => updateUploadProgress(el, value), hosted ? { 'Content-Type': 'application/octet-stream', 'X-NexGuard-Filename': encodeURIComponent(o.file.name), 'X-NexGuard-File-Consent': o.allowFileSharing === true ? 'true' : 'false' } : {}); }
     renderResult(o.kind, data);
     if (state.user) { try { await loadServerHistory(); } catch (err) { if (!err.network) toast(friendlyError(err)); } }
-    else addHistory(o.name, o.histType, historyStatusForScan(data), data.risk_level);
+    else addHistory(o.name, o.histType, historyStatusForScan(data), data.risk_level, { externalConsented: data.external_lookups ? Boolean(data.external_lookups.consented) : null });
   } catch (err) { renderResultError(o.kind, friendlyError(err), err); }
-  finally { setBusyUI(false); }
+  finally { setBusyUI(false); if ($('#fileCloudConsent')) $('#fileCloudConsent').checked = false; if ($('#apkCloudConsent')) $('#apkCloudConsent').checked = false; }
 }
 window.addEventListener('nexguard:retry', e => $({ FILE: '#scanFileButton', URL: '#checkUrlButton', APK: '#analyzeApkButton', QR: '#scanQrImageButton' }[e.detail.kind])?.click());
 
@@ -662,10 +964,12 @@ async function startCheck(o) {
 }
 
 $('#scanFileButton').addEventListener('click', () => {
-  if (!capabilities.fileScan) { toast('File scanning requires the local NexGuard backend.'); return; }
   const file = state.chosenFile;
   if (!file) { toast('Choose a supported file first.'); return; }
-  startCheck({ resultEl: $('#fileResult'), kind: 'FILE', file, name: file.name, size: file.size, histType: getExtension(file.name) });
+  if (!validateSelectedFile(file, 'general')) return;
+  const cloud = $('#fileCloudConsentRow') && !$('#fileCloudConsentRow').hidden;
+  if (cloud && !$('#fileCloudConsent').checked) { toast('Confirm file sharing before using the hosted scanner.'); return; }
+  startCheck({ resultEl: $('#fileResult'), kind: 'FILE', file, name: file.name, size: file.size, histType: getExtension(file.name), allowExternalLookups: false, allowFileSharing: cloud && $('#fileCloudConsent').checked });
 });
 
 $('#checkUrlButton').addEventListener('click', () => {
@@ -680,14 +984,16 @@ $('#checkUrlButton').addEventListener('click', () => {
   try { parsed = new URL(value); } catch { toast('Enter a complete URL, for example https://example.com'); input.focus(); return; }
   if (!['http:', 'https:'].includes(parsed.protocol)) { toast('Only HTTP and HTTPS URLs are accepted.'); return; }
   // Never fetch or visit the URL from the frontend.
-  startCheck({ resultEl: $('#urlResult'), kind: 'URL', url: value, allowExternalLookups: $('#urlExternalLookupConsent').checked, name: parsed.hostname, size: 0, histType: 'URL' });
+  startCheck({ resultEl: $('#urlResult'), kind: 'URL', url: value, allowExternalLookups: false, name: parsed.hostname, size: 0, histType: 'URL' });
 });
 
 $('#analyzeApkButton').addEventListener('click', () => {
-  if (!capabilities.apkScan) { toast('APK scanning requires the local NexGuard backend.'); return; }
   const file = state.chosenApk;
   if (!file) { toast('Choose an APK file first.'); return; }
-  startCheck({ resultEl: $('#apkResult'), kind: 'APK', file, name: file.name, size: file.size, histType: 'APK' });
+  if (!validateSelectedFile(file, 'apk')) return;
+  const cloud = $('#apkCloudConsentRow') && !$('#apkCloudConsentRow').hidden;
+  if (cloud && !$('#apkCloudConsent').checked) { toast('Confirm APK sharing before using the hosted scanner.'); return; }
+  startCheck({ resultEl: $('#apkResult'), kind: 'APK', file, name: file.name, size: file.size, histType: 'APK', allowExternalLookups: false, allowFileSharing: cloud && $('#apkCloudConsent').checked });
 });
 
 /* ---- Result page for REAL backend answers. Not shown until the backend calls NexGuard.showResult(). ---- */
@@ -699,6 +1005,7 @@ const ENGINE_STATUS_LABEL = {
   timed_out: 'Timed out',
   failed: 'Failed / Inconclusive',
   not_run: 'Not run',
+  cached: 'Cached result',
   ready: 'Ready'
 };
 const STEP_STATUS_LABEL = {
@@ -708,6 +1015,7 @@ const STEP_STATUS_LABEL = {
   timed_out: 'Timed out',
   failed: 'Failed / Inconclusive',
   not_run: 'Not run',
+  cached: 'Cached',
   ready: 'Ready'
 };
 const STEP_STATUS_CLASS = {
@@ -717,6 +1025,7 @@ const STEP_STATUS_CLASS = {
   timed_out: 'step-warn',
   failed: 'step-bad',
   not_run: 'step-muted',
+  cached: 'step-ok',
   ready: 'step-ok'
 };
 const FEEDBACK_LABELS = {
@@ -732,7 +1041,7 @@ function resultView(d) {
   const hasIndicators = Array.isArray(d.indicators) && d.indicators.length > 0;
   if (d.status === 'qr_non_url') return { risk: 'UNDETERMINED', tone: 'idle', label: `QR decoded: ${d.qr_info?.content_label || 'Non-URL content'}`, note: d.note || 'This QR code does not contain a website link, so it was not sent to the URL scanner.' };
   if (d.status === 'threat_detected') return { risk, tone: 'bad', label: 'Known threat found in our lists', note: 'Do not open or install this item.' };
-  if (d.status === 'warnings_found') return { risk, tone: high ? 'bad' : 'warn', label: 'Warning signs found (signature scan incomplete)', note: d.note || 'Local checks flagged suspicious indicators, while ClamAV signature scanning did not complete. Do not treat this item as safe.' };
+  if (d.status === 'warnings_found') return { risk, tone: high ? 'bad' : 'warn', label: 'Warning signs found', note: d.note || 'One or more checks reported suspicious indicators. Review the evidence and coverage; do not treat this item as safe.' };
   if (d.status === 'no_detection') {
     if (hasIndicators) return { risk, tone: high ? 'bad' : 'warn', label: d.partial_result ? 'Warning signs found (partial checks — no threat list match)' : 'Warning signs found (no known malware/feed match)', note: d.note || 'Review the risk indicators below. Absence of a signature/blocklist match does not mean this item is safe.' };
     if (d.partial_result) return { risk, tone: high ? 'bad' : 'warn', label: 'Partial scan: no threat detected in completed checks', note: d.note || 'Some checks were unavailable or did not run. “No threat detected” does not mean this item is safe.' };
@@ -828,9 +1137,30 @@ function renderQrPreviewHTML(qrInfo) {
     </div>`;
 }
 
+function renderExternalLookupStatusHTML(ext) {
+  if (!ext || typeof ext !== 'object') return '';
+  const cfg = ext.configured || {};
+  const configuredList = [
+    cfg.circl_hashlookup ? 'CIRCL hashlookup' : '',
+    cfg.malwarebazaar ? 'MalwareBazaar' : '',
+    cfg.safe_browsing ? 'Google Safe Browsing' : '',
+    cfg.phishtank ? 'PhishTank' : '',
+    cfg.rdap ? 'RDAP (domain age)' : ''
+  ].filter(Boolean);
+  const ranList = Array.isArray(ext.ran) ? ext.ran : [];
+  const cachedList = Array.isArray(ext.cached) ? ext.cached : [];
+  return `
+    <div class="safe-callout" style="margin:12px 0">
+      <strong>External lookup status: ${ext.consented ? 'Consent granted' : 'Consent off (local checks only)'}</strong>
+      <p>${escapeHTML(ext.summary || '')}</p>
+      ${ext.data_sent === 'sha256_only' ? '<p class="fine-print">Data sent: SHA-256 fingerprint only; no file bytes were sent. Hashes can still identify known files.</p>' : ''}
+      <p class="fine-print" style="margin-top:4px">Configured for this target: ${escapeHTML(configuredList.length ? configuredList.join(', ') : 'None')} · Ran this scan: ${escapeHTML(ranList.length ? ranList.join(', ') : 'None')} · Cached results: ${escapeHTML(cachedList.length ? cachedList.join(', ') : 'None')}</p>
+    </div>`;
+}
+
 function renderResult(kind, d) {
   const el = $(RESULT_EL[kind] || RESULT_EL.FILE), v = resultView(d);
-  const missingSource = d.status === 'inconclusive' ? (d.note || (kind === 'URL' ? 'Missing: threat list and Google Safe Browsing API key.' : 'Missing: ClamAV scan.')) : '';
+  const missingSource = d.status === 'inconclusive' ? (d.note || (kind === 'URL' ? 'Missing: threat list and Google Safe Browsing API key.' : 'No malware detection check completed.')) : '';
   const score = Number.isFinite(d.risk_score) ? Math.max(0, Math.min(100, Math.round(d.risk_score))) : null;
   const ind = (d.indicators || []).map(i => ({ severity: String(i.severity || '').toLowerCase(), title: i.title || 'Finding', evidence: i.evidence || i.explanation || '', source: i.source || '' }));
   const riskClass = riskClassForLevel(v.risk);
@@ -856,6 +1186,7 @@ function renderResult(kind, d) {
     ${d.sha256 ? `<div class="rp-hash"><span>SHA-256</span><div class="hash-value"><code>${escapeHTML(d.sha256)}</code><button class="btn btn-secondary btn-small" type="button" data-copy-hash>Copy</button></div></div>` : ''}
     ${d.apk_info ? `<div class="apk-metadata"><h3 class="rp-sub">APK package metadata</h3><div class="rp-meta"><div><span>App name</span><strong>${escapeHTML(d.apk_info.app_name || 'Unknown')}</strong></div><div><span>Package</span><strong>${escapeHTML(d.apk_info.package_name || 'Unknown')}</strong></div><div><span>Version</span><strong>${escapeHTML(d.apk_info.version_name || 'Unknown')} (${escapeHTML(d.apk_info.version_code || 'Unknown')})</strong></div><div><span>SDK / Permissions</span><strong>Min ${escapeHTML(d.apk_info.min_sdk || '?')} · Target ${escapeHTML(d.apk_info.target_sdk || '?')} · ${Number(d.apk_info.requested_permissions) || 0} perms</strong></div><div><span>Exported components</span><strong>${d.apk_info.manifest_parsed === false ? 'Manifest unreadable' : `${Number(d.apk_info.exported_total) || 0} total (${Number(d.apk_info.exported_activities) || 0} act · ${Number(d.apk_info.exported_services) || 0} svc · ${Number(d.apk_info.exported_receivers) || 0} rcv · ${Number(d.apk_info.exported_providers) || 0} prv)`}</strong></div><div><span>Build flags</span><strong>${d.apk_info.manifest_parsed === false ? 'Manifest unreadable' : (d.apk_info.debuggable ? 'Debuggable (android:debuggable=true)' : 'Debuggable flag off')}</strong></div></div>${d.apk_info.cert_sha256 ? `<div class="rp-hash" style="margin-top:8px"><span>Cert SHA-256</span><div class="hash-value"><code>${escapeHTML(d.apk_info.cert_sha256)}</code></div></div>` : ''}<p class="fine-print">Package metadata, exported components, permissions, and certificate fingerprints are static signals self-reported by the APK. They do not prove maliciousness or publisher authenticity.</p></div>` : ''}
     ${renderCoverageHTML(d.coverage)}
+    ${renderExternalLookupStatusHTML(d.external_lookups)}
     ${renderPipelineStepsHTML(d.pipeline_steps)}
     <h3 class="rp-sub">Why this result?</h3>
     ${renderWhyBreakdownHTML(d.why_breakdown, ind)}
@@ -869,7 +1200,7 @@ function renderResult(kind, d) {
       </div>
     </details>
     <div class="inline-feedback">
-      <div class="inline-feedback-head"><strong>Was this report helpful?</strong><span>Feedback does not alter verdicts automatically.</span></div>
+      <div class="inline-feedback-head"><strong>Was this report helpful?</strong><span>Feedback does not alter verdicts automatically. <a class="text-link" href="#privacy" data-route="privacy">Privacy notice</a></span></div>
       <div class="inline-feedback-controls">
         <select class="text-input" data-fb-category aria-label="Feedback category">
           <option value="helpful_report">Helpful report</option>
@@ -878,9 +1209,12 @@ function renderResult(kind, d) {
           <option value="unclear_explanation">Unclear explanation</option>
           <option value="other">Other</option>
         </select>
-        <input class="text-input" type="text" data-fb-comment maxlength="300" placeholder="Optional note…">
+        <input class="text-input" type="text" data-fb-comment maxlength="300" aria-label="Optional feedback note" aria-describedby="feedbackNotePrivacy" placeholder="Optional note…">
         <button class="btn btn-secondary btn-small" type="button" data-fb-submit>Send feedback</button>
       </div>
+      <p class="fine-print" id="feedbackNotePrivacy">Do not include OTPs, passwords, PINs, CVVs, card details, or private URLs. Notes stay in the configured NexGuard backend, are not shown in public summaries, and are deleted after the configured retention period (90 days by default).</p>
+      <p class="form-success" data-fb-status role="status" hidden></p>
+      <p class="form-error" data-fb-error role="alert" hidden></p>
     </div>
     <div class="rp-actions"><button class="btn btn-secondary btn-small" type="button" data-copy>Copy report</button><button class="btn btn-secondary btn-small" type="button" data-prepare-report>Prepare scam report</button></div>
     <p class="fine-print">No scan can prove that something is 100% safe. Results show only what our checks could find.</p>`;
@@ -890,20 +1224,34 @@ function renderResult(kind, d) {
   $('[data-copy-qr]', el)?.addEventListener('click', () => copyText(d.qr_info?.safe_display || d.qr_info?.decoded_content || '', 'QR content copied'));
   $('[data-fb-submit]', el)?.addEventListener('click', async btnEv => {
     const btn = btnEv.currentTarget;
+    const statusEl = $('[data-fb-status]', el);
+    const errEl = $('[data-fb-error]', el);
+    if (statusEl) { statusEl.textContent = ''; statusEl.hidden = true; }
+    if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+    if (!capabilities.feedback) {
+      if (errEl) { errEl.textContent = 'Feedback submission is disabled in static demo mode.'; errEl.hidden = false; }
+      return;
+    }
     const category = $('[data-fb-category]', el).value;
     const comment = $('[data-fb-comment]', el).value.trim();
     btn.disabled = true; btn.textContent = 'Sending…';
     try {
-      await apiRequest('/api/feedback', {
+      const fbRes = await apiRequest('/api/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scan_id: d.scan_id || null, target_type: d.target_type || kind, category, comment })
       });
+      if (statusEl) {
+        statusEl.textContent = fbRes?.message || 'Thank you. Your feedback was recorded for quality review.';
+        statusEl.hidden = false;
+      }
       toast('Feedback recorded for quality review.');
       $('[data-fb-comment]', el).value = '';
       btn.textContent = 'Sent ✓';
     } catch (err) {
-      toast(friendlyError(err));
+      const msg = friendlyError(err);
+      if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+      toast(msg);
       btn.disabled = false; btn.textContent = 'Send feedback';
     }
   });
@@ -920,6 +1268,7 @@ function renderResultError(kind, message, errObj = null) {
   const el = $(RESULT_EL[kind] || RESULT_EL.FILE);
   const actions = errObj?.next_actions?.length ? errObj.next_actions : (errObj?.next_action ? [errObj.next_action] : []);
   const codes = Array.isArray(errObj?.codes) && errObj.codes.length ? errObj.codes : null;
+  const canRetry = errObj?.error_code !== 'BINARY_UPLOADS_DISABLED' && capabilities.apiConfigured;
   el.classList.remove('risk-low', 'risk-medium', 'risk-high', 'risk-critical', 'risk-undetermined');
   el.classList.add('risk-undetermined');
   el.hidden = false; el.dataset.tone = 'idle';
@@ -929,45 +1278,44 @@ function renderResultError(kind, message, errObj = null) {
     ${actions.length ? `<ul class="next-action-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>` : ''}
     ${codes ? `<p class="fine-print">Detected ${codes.length} QR codes. Crop to a single code before scanning.</p>` : ''}
     ${(errObj?.error_code || errObj?.diagnostics_id) ? `<details class="rp-diagnostics"><summary>Developer diagnostics</summary><div class="diag-grid"><div><span>Error code</span><code>${escapeHTML(errObj.error_code || 'UNKNOWN')}</code></div><div><span>Diagnostics ID</span><code>${escapeHTML(errObj.diagnostics_id || '—')}</code></div></div></details>` : ''}
-    <button class="btn btn-secondary btn-small" type="button" data-retry>Try again</button>
+    ${canRetry ? '<button class="btn btn-secondary btn-small" type="button" data-retry>Try again</button>' : ''}
   </div></div>`;
-  $('[data-retry]', el).addEventListener('click', () => window.dispatchEvent(new CustomEvent('nexguard:retry', { detail: { kind } })));
+  $('[data-retry]', el)?.addEventListener('click', () => window.dispatchEvent(new CustomEvent('nexguard:retry', { detail: { kind } })));
 }
 window.NexGuard = { showResult: renderResult, showError: renderResultError };
 
 /* Design preview: open the site with ?preview in the address to see sample results. Sample data, not a real scan. */
 if (new URLSearchParams(location.search).has('preview')) {
   const base = { target_name: 'sample_report.pdf', target_type: 'FILE', scan_id: 'DEMO-0001', diagnostics_id: 'NGD-PREVIEW', scanned_at: new Date().toISOString(), sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08' };
-  const sampleCov = (clamStatus, yaraStatus = 'completed') => ({
-    completed: [clamStatus, yaraStatus, 'completed'].filter(s => s === 'completed' || s === 'warning_found').length,
-    total: 3,
-    partial: clamStatus !== 'completed' && clamStatus !== 'warning_found',
-    summary: `${[clamStatus, yaraStatus, 'completed'].filter(s => s === 'completed' || s === 'warning_found').length} of 3 checks completed`,
+  const sampleCov = (yaraStatus = 'completed') => ({
+    completed: [yaraStatus, 'completed'].filter(s => s === 'completed' || s === 'warning_found').length,
+    total: 2,
+    partial: yaraStatus !== 'completed' && yaraStatus !== 'warning_found',
+    summary: `${[yaraStatus, 'completed'].filter(s => s === 'completed' || s === 'warning_found').length} of 2 checks completed`,
     engines: [
       { id: 'file_structure', name: 'File Structure, Archive & Macro Checks', status: 'completed', detail: 'Sample structure check.' },
-      { id: 'clamav', name: 'ClamAV Signatures', status: clamStatus, detail: 'Sample ClamAV status.' },
-      { id: 'yara', name: 'YARA Pattern Rules', status: yaraStatus, detail: 'Sample YARA status.' }
+      { id: 'yara', name: 'YARA Pattern Rules', status: yaraStatus, detail: 'Sample YARA status; rule-based checks are limited and do not prove safety.' }
     ]
   });
   const SAMPLES = {
-    'No threats': { ...base, status: 'no_detection', risk_level: 'LOW', risk_score: 10, indicators: [], coverage: sampleCov('completed') },
-    'Suspicious': { ...base, status: 'warnings_found', partial_result: true, risk_level: 'MEDIUM', risk_score: 55, coverage: sampleCov('unavailable', 'warning_found'), indicators: [{ severity: 'medium', title: 'File contains macros', evidence: 'Hidden commands may run if you enable content.' }, { severity: 'medium', title: 'Suspicious text pattern', evidence: 'Rule matched: Suspicious_PowerShell_Words' }] },
-    'Threat': { ...base, status: 'threat_detected', risk_level: 'CRITICAL', risk_score: 90, coverage: sampleCov('warning_found', 'warning_found'), indicators: [{ severity: 'high', title: 'ClamAV found a known threat', evidence: 'Example signature match (sample data)' }, { severity: 'high', title: 'File type does not match its name', evidence: 'Name says .pdf, contents look like EXE' }] },
+    'No threats': { ...base, status: 'no_detection', risk_level: 'LOW', risk_score: 10, indicators: [], coverage: sampleCov() },
+    'Suspicious': { ...base, status: 'warnings_found', partial_result: true, risk_level: 'MEDIUM', risk_score: 55, coverage: sampleCov('warning_found'), indicators: [{ severity: 'medium', title: 'File contains macros', evidence: 'Hidden commands may run if you enable content.' }, { severity: 'medium', title: 'Suspicious text pattern', evidence: 'Rule matched: Suspicious_PowerShell_Words' }] },
+    'Threat': { ...base, status: 'threat_detected', risk_level: 'CRITICAL', risk_score: 90, coverage: sampleCov('warning_found'), indicators: [{ severity: 'high', title: 'Hash matches a listed malware sample', evidence: 'Example MalwareBazaar hash match (sample data)' }, { severity: 'high', title: 'File type does not match its name', evidence: 'Name says .pdf, contents look like EXE' }] },
     'Could not scan': { ...base, status: 'inconclusive', partial_result: true, inconclusive_reason: 'ENGINE_UNAVAILABLE', risk_level: 'UNDETERMINED', risk_score: null, coverage: sampleCov('unavailable'), indicators: [] },
     'Error': null
   };
   const bar = document.createElement('div'); bar.className = 'preview-bar';
-  bar.innerHTML = '<span>DESIGN PREVIEW · sample data, not a real scan</span>' + Object.keys(SAMPLES).map(k => `<button type="button">${k}</button>`).join('');
+  bar.innerHTML = '<span>DESIGN PREVIEW · sample data, not a real scan</span>' + Object.keys(SAMPLES).map(k => `<button type="button">${escapeHTML(k)}</button>`).join('');
   document.body.appendChild(bar);
   bar.addEventListener('click', e => {
     const k = e.target.closest('button')?.textContent; if (!k) return;
-    const kind = { url: 'URL', apk: 'APK' }[state.route] || 'FILE';
-    if (!['file', 'url', 'apk'].includes(state.route)) navigate('file');
+    const kind = { url: 'URL', apk: 'APK', qr: 'QR' }[state.route] || 'FILE';
+    if (!['file', 'url', 'apk', 'qr'].includes(state.route)) navigate('file');
     setTimeout(() => SAMPLES[k] ? renderResult(kind, { ...SAMPLES[k], target_type: kind }) : renderResultError(kind), 450);
   });
 }
 
-function setAccountMode(mode) {
+function setAccountMode(mode, { preserveNotice = false } = {}) {
   state.accountMode = mode;
   const registering = mode === 'register';
   $('#loginTab').classList.toggle('active', !registering);
@@ -975,17 +1323,31 @@ function setAccountMode(mode) {
   $('#loginTab').setAttribute('aria-selected', String(!registering));
   $('#registerTab').setAttribute('aria-selected', String(registering));
   $('#confirmPasswordWrap').hidden = !registering;
+  $('#accountUsernameWrap').hidden = !registering;
+  $('#accountUsername').required = registering;
+  $('#accountEmail').name = registering ? 'email' : 'identifier';
+  $('#accountEmail').type = registering ? 'email' : 'text';
+  $('#accountEmail').autocomplete = registering ? 'email' : 'username';
+  $('#accountEmail').placeholder = registering ? 'you@example.com' : 'you@example.com or username';
+  $('#accountIdentifierLabel').textContent = registering ? 'Email address' : 'Email or username';
   $('#forgotPasswordLink').hidden = registering;
   $('#passwordResetFlow').hidden = true;
+  $('#registrationVerifyFlow').hidden = true;
   $('#accountForm').hidden = false;
+  state.pendingRegistrationEmail = '';
   $('#accountConfirmPassword').required = registering;
   $('#accountPassword').autocomplete = registering ? 'new-password' : 'current-password';
   $('#accountSubmitButton').innerHTML = `${registering ? 'Create account' : 'Login'} <span>→</span>`;
   $('#accountError').hidden = true;
+  if (!preserveNotice && $('#accountNotice')) { $('#accountNotice').textContent = ''; $('#accountNotice').hidden = true; }
 }
 function setFormError(id, message) {
-  const el = $(id); el.textContent = message || ''; el.hidden = !message;
-  el.classList.toggle('form-success', Boolean(message && message.startsWith('Account created.')));
+  const el = $(id); if (!el) return;
+  el.textContent = message || ''; el.hidden = !message;
+}
+function setFormNotice(id, message) {
+  const el = $(id); if (!el) return;
+  el.textContent = message || ''; el.hidden = !message;
 }
 function validEmail(value) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value); }
 function togglePasswordVisibility(inputId, buttonId) {
@@ -1002,21 +1364,42 @@ $('#resetNewPasswordToggle').addEventListener('click', () => togglePasswordVisib
 $('#resetConfirmPasswordToggle').addEventListener('click', () => togglePasswordVisibility('resetConfirmPassword', 'resetConfirmPasswordToggle'));
 $('#loginTab').addEventListener('click', () => setAccountMode('login'));
 $('#registerTab').addEventListener('click', () => setAccountMode('register'));
+[$('#loginTab'), $('#registerTab')].forEach((tab, idx, list) => {
+  tab?.addEventListener('keydown', event => {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const target = event.key === 'Home' ? list[0] : event.key === 'End' ? list[1] : list[(idx + 1) % list.length];
+      setAccountMode(target.id === 'registerTab' ? 'register' : 'login');
+      target.focus();
+    }
+  });
+});
+$('#backToLoginButton')?.addEventListener('click', () => {
+  $('#passwordResetFlow').hidden = true;
+  $('#accountForm').hidden = false;
+  setAccountMode('login');
+  $('#accountEmail').focus();
+});
 
 function showPasswordResetStep(step) {
   $$('[data-reset-step]').forEach(form => { form.hidden = Number(form.dataset.resetStep) !== step; });
-  $('#resetEmailLabel').textContent = $('#resetEmail').value.trim();
   $('#resetPasswordEmailLabel').textContent = $('#resetEmail').value.trim();
 }
 $('#forgotPasswordLink').addEventListener('click', () => {
-  $('#resetEmail').value = $('#accountEmail').value.trim();
+  const identifier = $('#accountEmail').value.trim();
+  $('#resetEmail').value = validEmail(identifier) ? identifier : '';
   $('#accountForm').hidden = true;
   $('#passwordResetFlow').hidden = false;
+  setFormNotice('#accountNotice', '');
+  setFormError('#accountError', '');
   $('#resetRequestNotice').hidden = true;
+  $('#resetContinueToOtpButton').hidden = true;
   showPasswordResetStep(1);
   $('#resetEmail').focus();
 });
 $('#resetOtp').addEventListener('input', event => { event.currentTarget.value = event.currentTarget.value.replace(/\D/g, '').slice(0, 6); });
+$('#registrationOtp').addEventListener('input', event => { event.currentTarget.value = event.currentTarget.value.replace(/\D/g, '').slice(0, 6); });
+$('#deleteAccountOtp').addEventListener('input', event => { event.currentTarget.value = event.currentTarget.value.replace(/\D/g, '').slice(0, 6); });
 $('#resetRequestForm').addEventListener('submit', async event => {
   event.preventDefault();
   const email = $('#resetEmail').value.trim(), button = $('#resetRequestButton');
@@ -1025,13 +1408,16 @@ $('#resetRequestForm').addEventListener('submit', async event => {
   button.disabled = true; button.textContent = 'Sending…';
   try {
     const data = await apiRequest('/api/forgot-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
-    $('#resetRequestNotice').textContent = data.message || 'If that email exists, a code has been sent.';
+    $('#resetRequestNotice').textContent = data.message || 'A reset code was sent to your registered email address.';
     $('#resetRequestNotice').hidden = false;
     $('#resetOtp').value = data.dev_otp || '';
-    showPasswordResetStep(2);
-    $('#resetOtp').focus();
+    $('#resetContinueToOtpButton').hidden = false;
   } catch (err) { setFormError('#resetRequestError', friendlyError(err)); }
-  finally { button.disabled = false; button.textContent = 'Send code'; }
+  finally { button.disabled = false; button.textContent = 'Request reset code'; }
+});
+$('#resetContinueToOtpButton').addEventListener('click', () => {
+  showPasswordResetStep(2);
+  $('#resetOtp').focus();
 });
 $('#resetVerifyForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -1058,42 +1444,57 @@ $('#resetPasswordForm').addEventListener('submit', async event => {
     await apiRequest('/api/reset-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, otp, new_password: password }) });
     $('#passwordResetFlow').hidden = true;
     $('#accountForm').hidden = false;
-    setAccountMode('login');
+    setAccountMode('login', { preserveNotice: true });
     $('#accountEmail').value = email;
     $('#accountPassword').value = '';
     $('#accountConfirmPassword').value = '';
     $('#resetOtp').value = '';
     $('#resetNewPassword').value = '';
     $('#resetConfirmPassword').value = '';
+    setFormNotice('#accountNotice', 'Password updated. Please log in with your new password.');
     toast('Password updated, please log in');
   } catch (err) { setFormError('#resetPasswordError', friendlyError(err)); }
   finally { button.disabled = false; button.textContent = 'Reset password'; }
 });
 $('#accountForm').addEventListener('submit', async event => {
   event.preventDefault();
+  setFormNotice('#accountNotice', '');
   if (!capabilities.accounts) {
     setFormError('#accountError', 'Accounts are disabled in this static demo without a persistent backend.');
     return;
   }
-  const email = $('#accountEmail').value.trim(), password = $('#accountPassword').value;
+  const identifier = $('#accountEmail').value.trim(), email = identifier, password = $('#accountPassword').value;
+  const username = $('#accountUsername').value.trim();
   const registering = state.accountMode === 'register', button = $('#accountSubmitButton');
+  if (registering) {
+    state.pendingRegistrationEmail = '';
+  }
   setFormError('#accountError', '');
-  if (!validEmail(email)) { setFormError('#accountError', 'Enter a valid email address.'); return; }
+  if (registering && !validEmail(email)) { setFormError('#accountError', 'Enter a valid email address.'); return; }
+  if (!registering && !identifier) { setFormError('#accountError', 'Enter your email address or username.'); return; }
+  if (registering && !/^[A-Za-z][A-Za-z0-9_]{2,31}$/.test(username)) { setFormError('#accountError', 'Username must be 3–32 characters, start with a letter, and use only letters, numbers, or underscores.'); return; }
+  if (registering && ['admin','support','root','nexguard','system','help','api','null','undefined'].includes(username.toLowerCase())) { setFormError('#accountError', 'That username is reserved. Choose another one.'); return; }
   if (password.length < 8) { setFormError('#accountError', 'Password must be at least 8 characters.'); return; }
   if (registering && $('#accountConfirmPassword').value !== password) { setFormError('#accountError', 'Passwords do not match.'); return; }
   button.disabled = true;
   button.textContent = registering ? 'Creating account…' : 'Logging in…';
   try {
     if (registering) {
-      await apiRequest('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
-      setAccountMode('login'); $('#accountPassword').value = ''; $('#accountConfirmPassword').value = '';
-      setFormError('#accountError', 'Account created. Please log in.');
-      toast('Account created. Please log in.');
+      const result = await apiRequest('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, email, password }) });
+      if (result.code_sent !== true) { setFormError('#accountError', 'The server did not confirm delivery of a verification code. Please try again.'); return; }
+      state.pendingRegistrationEmail = email;
+      $('#registrationEmailLabel').textContent = email;
+      $('#accountPassword').value = ''; $('#accountConfirmPassword').value = '';
+      $('#registrationVerifyFlow').hidden = false;
+      $('#accountForm').hidden = true;
+      setFormNotice('#registrationNotice', result.message);
+      setFormError('#registrationError', '');
+      $('#registrationOtp').focus();
     } else {
-      const d = await apiRequest('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+      const d = await apiRequest('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifier, password }) });
       const user = d.user || d;
       state.accountRevision++;
-      state.user = { email: user.email || email, name: user.name || user.email || email };
+      state.user = { email: user.email || email, username: user.username || '', name: user.username || user.email || email };
       renderAccount();
       try { await loadServerHistory(); } catch { /* login remains successful if history refresh is unavailable */ }
       toast('You are logged in.');
@@ -1102,6 +1503,88 @@ $('#accountForm').addEventListener('submit', async event => {
   } catch (err) {
     const message = friendlyError(err); setFormError('#accountError', message); if (!err.network) toast(message);
   } finally { button.disabled = false; button.innerHTML = `${state.accountMode === 'register' ? 'Create account' : 'Login'} <span>→</span>`; }
+});
+
+$('#registrationVerifyForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const otp = $('#registrationOtp').value.trim(), button = $('#registrationVerifyButton');
+  setFormError('#registrationError', '');
+  if (!/^\d{6}$/.test(otp)) { setFormError('#registrationError', 'Enter the 6-digit code.'); return; }
+  button.disabled = true; button.textContent = 'Verifying…';
+  try {
+    const result = await apiRequest('/api/register/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: state.pendingRegistrationEmail, otp }) });
+    $('#registrationVerifyFlow').hidden = true;
+    $('#registrationOtp').value = '';
+    state.pendingRegistrationEmail = '';
+    state.accountRevision++;
+    state.user = { email: result.email, username: result.username, name: result.username || result.email };
+    renderAccount();
+    try { await loadServerHistory(); } catch { /* account creation remains successful */ }
+    setFormNotice('#accountNotice', 'Thank you! Your account has been registered successfully.');
+    toast('Thank you! Your account has been registered successfully.');
+  } catch (err) { setFormError('#registrationError', friendlyError(err)); }
+  finally { button.disabled = false; button.textContent = 'Verify and create account'; }
+});
+
+$('#registrationResendButton').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  setFormError('#registrationError', ''); button.disabled = true; button.textContent = 'Sending…';
+  try {
+    const result = await apiRequest('/api/register/resend', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: state.pendingRegistrationEmail }) });
+    if (result.code_sent !== true) throw new Error('The server did not confirm delivery of a new verification code.');
+    setFormNotice('#registrationNotice', result.message || 'A new verification code was sent.');
+  } catch (err) { setFormError('#registrationError', friendlyError(err)); }
+  finally { button.disabled = false; button.textContent = 'Send a new code'; }
+});
+
+$('#registrationBackButton').addEventListener('click', () => {
+  $('#registrationVerifyFlow').hidden = true;
+  $('#accountForm').hidden = false;
+  $('#registrationOtp').value = '';
+  state.pendingRegistrationEmail = '';
+  setFormError('#registrationError', '');
+  $('#accountEmail').focus();
+});
+
+$('#requestDeleteAccountButton').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  setFormError('#deleteAccountError', '');
+  $('#deleteAccountForm').hidden = false;
+  $('#deleteAccountOtp').disabled = true;
+  $('#confirmDeleteAccountButton').disabled = true;
+  setFormNotice('#deleteAccountNotice', 'Requesting a one-time code for the email address on your account…');
+  button.disabled = true; button.textContent = 'Sending code…';
+  try {
+    const result = await apiRequest('/api/account/delete/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    $('#deleteAccountForm').hidden = false;
+    setFormNotice('#deleteAccountNotice', result.message || 'A code was sent to the email address on your account.');
+    $('#deleteAccountOtp').disabled = false;
+    $('#confirmDeleteAccountButton').disabled = false;
+    $('#deleteAccountOtp').focus();
+  } catch (err) {
+    setFormNotice('#deleteAccountNotice', '');
+    setFormError('#deleteAccountError', friendlyError(err));
+    $('#deleteAccountForm').hidden = false;
+    $('#deleteAccountOtp').disabled = true;
+    $('#confirmDeleteAccountButton').disabled = true;
+  }
+  finally { button.disabled = false; button.textContent = 'Request deletion code'; }
+});
+
+$('#deleteAccountForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!window.confirm('Permanently delete your account and its account-linked data? This cannot be undone.')) return;
+  const button = $('#confirmDeleteAccountButton'), otp = $('#deleteAccountOtp').value.trim();
+  setFormError('#deleteAccountError', '');
+  if (!/^\d{6}$/.test(otp)) { setFormError('#deleteAccountError', 'Enter the 6-digit code.'); return; }
+  button.disabled = true; button.textContent = 'Deleting…';
+  try {
+    const result = await apiRequest('/api/account/delete/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ otp }) });
+    state.accountRevision++; state.user = null; state.history.length = 0;
+    $('#deleteAccountForm').reset(); $('#deleteAccountForm').hidden = true;
+    renderAccount(); navigate('account'); toast(result.message || 'Your account was deleted.');
+  } catch (err) { setFormError('#deleteAccountError', friendlyError(err)); }
+  finally { button.disabled = false; button.textContent = 'Permanently delete account'; }
 });
 
 async function restoreAccount() {
@@ -1115,10 +1598,44 @@ async function restoreAccount() {
   try {
     const health = await apiRequest('/api/health');
     if (health?.capabilities && typeof health.capabilities === 'object') {
-      Object.assign(capabilities, health.capabilities);
+      Object.assign(capabilities, health.capabilities, { capabilitiesConfirmed: true });
       applyCapabilitiesUI();
+    } else {
+      Object.assign(capabilities, {
+        capabilitiesConfirmed: false,
+        fileScan: false,
+        apkScan: false,
+        qrImageUpload: false,
+        maxUploadMb: 0,
+      });
+      applyCapabilitiesUI();
+      const banner = $('#deploymentCapabilityBanner');
+      if (banner) {
+        banner.hidden = false;
+        banner.innerHTML = '<span class="note-mark">!</span><p><strong>Outdated backend detected:</strong> The server at <code>' + escapeHTML(API_BASE) + '</code> responded without capability metadata, so the active upload limit cannot be confirmed. Restart NexGuard with <code>start_nexguard.bat</code>.</p>';
+      }
     }
-  } catch { /* keep initial capability flags if health check fails */ }
+  } catch {
+    Object.assign(capabilities, {
+      capabilitiesConfirmed: false,
+      fileScan: false,
+      apkScan: false,
+      qrImageUpload: false,
+      maxUploadMb: 0,
+    });
+    applyCapabilitiesUI();
+    const banner = $('#deploymentCapabilityBanner');
+    if (banner) {
+      const isCrossOriginLocal = location.protocol === 'file:' || location.origin !== API_BASE;
+      banner.hidden = false;
+      banner.innerHTML = isCrossOriginLocal
+        ? '<span class="note-mark">!</span><p><strong>Frontend/backend origin mismatch:</strong> Browser security blocks requests from <code>' + escapeHTML(location.protocol === 'file:' ? 'file://' : location.origin) + '</code> to <code>' + escapeHTML(API_BASE) + '</code> unless <code>ALLOWED_ORIGIN</code> is set. Start <code>start_nexguard.bat</code> and open <code>http://127.0.0.1:8000</code>.</p>'
+        : '<span class="note-mark">!</span><p><strong>Cannot reach NexGuard backend:</strong> Start the server with <code>start_nexguard.bat</code> (or <code>python main.py</code> in <code>NexGuard/Backend</code>) and reload <code>http://127.0.0.1:8000</code>.</p>';
+    }
+    state.user = null;
+    renderAccount();
+    return;
+  }
   if (!capabilities.accounts) {
     state.user = null;
     renderAccount();
@@ -1134,7 +1651,7 @@ async function restoreAccount() {
   }
   if (revision !== state.accountRevision) return;
   const user = d.user || (d.email ? d : null);
-  state.user = user ? { email: user.email, name: user.name || user.email } : null;
+  state.user = user ? { email: user.email, username: user.username || '', name: user.username || user.email } : null;
   renderAccount();
   if (state.user) {
     try { await loadServerHistory(); } catch (err) { if (!err.network) toast(friendlyError(err)); }
@@ -1165,18 +1682,30 @@ $('#clearHistoryButton').addEventListener('click', async () => {
 
 $('#supportForm').addEventListener('submit', async event => {
   event.preventDefault();
+  setFormNotice('#supportNotice', '');
   if (!capabilities.support) {
     setFormError('#supportError', 'Support message submission is disabled in static demo mode.');
     return;
   }
   const form = event.currentTarget;
   if (!form.reportValidity()) return;
+  if (hasSensitiveSecret($('#supportName').value, $('#supportTopic').value, $('#supportMessage').value)) {
+    showSecretRedactionError('#supportError', 'Do not include passwords, PINs, OTPs, CVVs, or card numbers in support messages.', () => {
+      $('#supportMessage').value = redactSensitiveText($('#supportMessage').value);
+    });
+    return;
+  }
   const button = $('#supportSubmitButton'); button.disabled = true; button.textContent = 'Sending…';
   setFormError('#supportError', '');
   const payload = Object.fromEntries(new FormData(form).entries());
   try {
-    await apiRequest('/api/support', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    form.reset(); toast('Message sent to the NexGuard team');
+    const res = await apiRequest('/api/support', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    form.reset();
+    const attached = res?.attached_scan
+      ? ` Attached scan: ${res.attached_scan.scan_id} · ${res.attached_scan.target_type} · ${res.attached_scan.status} · Risk ${res.attached_scan.risk_level}.`
+      : '';
+    setFormNotice('#supportNotice', `${res?.message || 'Your support request was received.'}${attached}`);
+    toast(res?.email_delivery === 'sent' ? 'Support request saved; email copy sent to NexGuard.' : 'Support request saved; email copy could not be sent.');
   } catch (err) { const message = friendlyError(err); setFormError('#supportError', message); if (!err.network) toast(message); }
   finally { button.disabled = false; button.innerHTML = 'Send support request <span>→</span>'; }
 });
@@ -1439,6 +1968,36 @@ function populateComplaintScanOptions() {
       : 'Sign in with saved scan history to link verified NexGuard findings, or continue as a guest with user claims only.';
   }
 }
+function populateSupportScanOptions() {
+  const sel = $('#supportLinkedScan');
+  const hint = $('#supportLinkedScanHint');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.replaceChildren();
+  const none = document.createElement('option');
+  none.value = ''; none.textContent = 'No scan attached'; sel.appendChild(none);
+  const owned = state.user ? state.history.filter(item => item.scanId) : [];
+  owned.forEach(item => {
+    const option = document.createElement('option');
+    option.value = item.scanId;
+    option.textContent = `${item.scanId} · ${item.targetType || item.type} · ${item.rawStatus || item.status} · ${item.riskLevel || 'UNDETERMINED'}`;
+    sel.appendChild(option);
+  });
+  if (owned.some(item => item.scanId === prev)) sel.value = prev;
+  sel.disabled = !state.user || !owned.length;
+  if (hint) hint.textContent = state.user
+    ? (owned.length ? 'The selected scan ID, target type, recorded verdict, and risk level will be included with your message.' : 'No saved scans yet. Your support message can still be sent without an attachment.')
+    : 'Sign in with saved scan history to attach a scan; you can still send this message without one.';
+}
+$('#supportLinkedScan')?.addEventListener('change', event => {
+  const selected = state.history.find(item => item.scanId === event.currentTarget.value);
+  const hint = $('#supportLinkedScanHint');
+  if (hint && selected) {
+    hint.textContent = `Attached: ${selected.scanId} · ${selected.targetType || selected.type} · ${selected.rawStatus || selected.status} · Risk ${selected.riskLevel || 'UNDETERMINED'}. This is a stored NexGuard result, not verification of your support claim.`;
+  } else if (hint) {
+    populateSupportScanOptions();
+  }
+});
 function downloadTextFile(filename, content) {
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -1556,7 +2115,10 @@ function renderChecklistAndChannelsHTML(checklist, channels) {
   </div>
   <div class="complaint-channels">
     <h4>Official reporting channels (user-initiated handoff)</h4>
-    <ul class="complaint-channel-list">${(channels || []).map(ch => `<li><strong>${escapeHTML(ch.name)}</strong>${ch.url ? ` — <a class="text-link" href="${escapeHTML(ch.url)}" target="_blank" rel="noopener noreferrer">Open official portal ↗</a>` : ''}<br>${escapeHTML(ch.note)}</li>`).join('')}</ul>
+    <ul class="complaint-channel-list">${(channels || []).map(ch => {
+      const safeUrl = safeHttpUrl(ch.url);
+      return `<li><strong>${escapeHTML(ch.name)}</strong>${safeUrl ? ` — <a class="text-link" href="${escapeHTML(safeUrl)}" target="_blank" rel="noopener noreferrer">Open official portal ↗</a>` : ''}<br>${escapeHTML(ch.note)}</li>`;
+    }).join('')}</ul>
     <ol class="channel-handoff-steps">
       <li>Review and customize your text draft, then copy or download it locally.</li>
       <li>Open the official portal yourself using the link above (outside India, use your local police cyber unit or national CERT).</li>
@@ -1650,7 +2212,7 @@ function showComplaintReview(payload) {
       populateComplaintScanOptions();
       $('#trackReference').value = result.complaint.reference;
       $('#trackToken').value = result.tracking_token;
-      showComplaintResult(result.complaint, result.tracking_token, editedDraft);
+      showComplaintResult(result.complaint, result.tracking_token, editedDraft, result.email_delivery);
       pendingComplaintPayload = null;
     } catch (err) {
       const message = friendlyError(err); setFormError('#complaintReviewError', message); if (!err.network) toast(message);
@@ -1660,13 +2222,14 @@ function showComplaintReview(payload) {
   });
   el.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' });
 }
-function showComplaintResult(complaint, trackingToken = '', editedDraft = '') {
+function showComplaintResult(complaint, trackingToken = '', editedDraft = '', emailDelivery = '') {
   const el = $('#complaintResult');
   const guidance = complaint.guidance || COMPLAINT_CATEGORY_GUIDANCE[complaint.category] || COMPLAINT_CATEGORY_GUIDANCE.other;
   const userClaims = complaint.user_claims || {};
   const timeline = (complaint.timeline || []).map(item => `<li><strong>${escapeHTML(COMPLAINT_STATUS_LABELS[item.status] || item.status)}</strong><span>${escapeHTML(new Date(item.created_at).toLocaleString())}</span>${item.note ? `<p>${escapeHTML(item.note)}</p>` : ''}</li>`).join('');
   el.hidden = false;
   el.innerHTML = `<div class="panel-heading"><div><p class="eyebrow">COMPLAINT ${escapeHTML(complaint.reference)}</p><h3>${escapeHTML(COMPLAINT_STATUS_LABELS[complaint.status] || complaint.status)}</h3></div><span class="step-chip">${escapeHTML(complaint.category.replaceAll('_', ' '))}</span></div>
+    <p class="form-success" role="status">${emailDelivery === 'sent' ? 'Your report was saved and an email copy was sent to the NexGuard team.' : emailDelivery === 'failed' ? 'Your report was saved, but the email copy could not be sent to the team.' : 'Your report was received and saved.'} Review your editable draft before submitting it to an official service.</p>
     ${trackingToken ? `<div class="tracking-secret"><strong>Save this private tracking code now. It is shown only once.</strong><code>${escapeHTML(trackingToken)}</code><button class="btn btn-secondary btn-small" type="button" data-copy-tracking>Copy code</button></div>` : ''}
     ${complaint.status_note ? `<p>${escapeHTML(complaint.status_note)}</p>` : ''}
     ${renderFactsComparisonHTML(complaint.category_label || guidance.label, userClaims, complaint.scan_facts || null)}
@@ -1772,6 +2335,7 @@ async function loadComplaintAdminQueue() {
           method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': complaintAdminToken },
           body: JSON.stringify({ status: $('[data-admin-status]', card).value, note: $('[data-admin-note]', card).value.trim() })
         });
+        toast('Complaint status updated.');
         await loadComplaintAdminQueue();
       } catch (err) {
         setFormError('#complaintAdminError', friendlyError(err));
@@ -1809,63 +2373,59 @@ $('#supportAdminLoad')?.addEventListener('click', async () => {
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 
-// Keep the opening animation visible for at least 3 seconds.
-// The fallback prevents the loader getting stuck if a resource never finishes.
-const preloaderStartedAt = window.__NEXGUARD_PAGE_START__ ?? performance.now();
-const minimumPreloaderMs = 1600;
-
-function hidePreloaderAfterMinimum() {
-  const elapsed = performance.now() - preloaderStartedAt;
-  const remaining = Math.max(0, minimumPreloaderMs - elapsed);
-  window.setTimeout(() => $('#preloader')?.classList.add('done'), remaining);
-}
-
-window.addEventListener('load', hidePreloaderAfterMinimum, { once: true });
-window.setTimeout(() => $('#preloader')?.classList.add('done'), 6500);
-
 renderHistory();
-showRoute(readHashRoute(), false).then(() => { if (state.route === 'home') heroVisual.start(); runReveal(shownPage); });
+showRoute(readHashRoute(), false).then(() => {
+  if (state.route === 'home') heroVisual.start();
+  runReveal(shownPage);
+  scrollToPageTarget(readHashSubtarget());
+});
 restoreAccount();
 
-/* ---- Spatial depth: pointer parallax on the hero, tilt + light on glass cards ---- */
-(() => {
-  if (!matchMedia('(hover: hover) and (pointer: fine)').matches) return;
-  const hero = $('.home-hero'); let tx = 0, ty = 0, cx = 0, cy = 0, loop = 0, hot = null, last = null, sched = false;
-  const tick = () => {
-    cx += (tx - cx) * .08; cy += (ty - cy) * .08;
-    hero.style.setProperty('--px', cx.toFixed(3)); hero.style.setProperty('--py', cy.toFixed(3));
-    loop = (Math.abs(tx - cx) > .002 || Math.abs(ty - cy) > .002) ? requestAnimationFrame(tick) : 0;
-  };
-  const leave = el => { el.style.setProperty('--rx', '0deg'); el.style.setProperty('--ry', '0deg'); };
-  const apply = () => {
-    sched = false; const e = last; if (!e || reduceMotion()) return;
-    if (state.route === 'home') {
-      const r = hero.getBoundingClientRect();
-      tx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width - .5) * 2)); ty = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height - .5) * 2));
-      if (!loop) loop = requestAnimationFrame(tick);
-    }
-    const el = e.target.closest?.('.tool-card, .panel, .summary-tile, .result-panel');
-    if (hot && hot !== el) leave(hot);
-    hot = el; if (!el) return;
-    const b = el.getBoundingClientRect(), x = (e.clientX - b.left) / b.width, y = (e.clientY - b.top) / b.height;
-    el.style.setProperty('--mx', (x * 100).toFixed(1) + '%'); el.style.setProperty('--my', (y * 100).toFixed(1) + '%');
-    if (el.classList.contains('tool-card')) { el.style.setProperty('--rx', ((.5 - y) * 9).toFixed(2) + 'deg'); el.style.setProperty('--ry', ((x - .5) * 11).toFixed(2) + 'deg'); }
-  };
-  document.addEventListener('pointermove', e => { last = e; if (!sched) { sched = true; requestAnimationFrame(apply); } }, { passive: true });
-  document.documentElement.addEventListener('mouseleave', () => { if (hot) leave(hot); hot = null; tx = ty = 0; if (!loop) loop = requestAnimationFrame(tick); });
-})();
+/* ---- QR Code Scanner (browser-only image decoding + device camera) ---- */
+const QR_IMAGE_EXTENSIONS = new Set(['PNG', 'JPG', 'JPEG', 'WEBP', 'GIF', 'BMP']);
+const QR_MAX_IMAGE_BYTES = 8_000_000;
+const QR_IMAGE_ERROR_TEXT = {
+  DECODER_UNAVAILABLE: 'This browser does not have a QR decoder available. Update the browser or type the link into URL Scanner.',
+  IMAGE_UNREADABLE: 'This image could not be decoded. Try a clear PNG, JPG, WEBP, GIF, or BMP image.',
+  IMAGE_TOO_LARGE: 'The image dimensions are too large for safe browser decoding. Crop it around the QR code and try again.',
+  MULTIPLE_CODES: 'This image contains multiple QR codes. Crop it so only one code is visible.',
+  NO_CODE: 'No QR code was found. Try a sharper image with the full code in frame.'
+};
 
-/* ---- QR Code Scanner (image upload + device camera) ---- */
+function resetQrSelection(message) {
+  state.chosenQr = null;
+  if ($('#qrInput')) $('#qrInput').value = '';
+  if ($('#qrFileSummary')) $('#qrFileSummary').hidden = true;
+  if ($('#qrResult')) $('#qrResult').hidden = true;
+  if (message) toast(message);
+}
 function handleQrFile(file) {
   if (!file) return;
-  if (file.size > 15 * 1000 * 1000) {
-    toast('QR image must be under 15 MB.');
+  if (!capabilities.capabilitiesConfirmed) {
+    resetQrSelection('QR scan capability could not be confirmed from the backend yet.');
+    return;
+  }
+  if (!capabilities.qrScan) {
+    resetQrSelection('QR checks need a configured NexGuard backend.');
+    return;
+  }
+  if (file.size <= 0) {
+    resetQrSelection('The selected QR image is empty (0 bytes).');
+    return;
+  }
+  if (file.size > QR_MAX_IMAGE_BYTES) {
+    resetQrSelection(`QR image exceeds the 8 MB browser decoding limit (${formatSize(file.size)}).`);
+    return;
+  }
+  const ext = getExtension(file.name);
+  if (!QR_IMAGE_EXTENSIONS.has(ext)) {
+    resetQrSelection('Select a valid QR image (PNG, JPG, WEBP, GIF, or BMP).');
     return;
   }
   state.chosenQr = file;
   $('#qrFileSummary').hidden = false;
   $('#qrSelectedName').textContent = file.name;
-  $('#qrSelectedDetails').textContent = `${getExtension(file.name)} image · ${formatSize(file.size)}`;
+  $('#qrSelectedDetails').textContent = `${ext} image · ${formatSize(file.size)}`;
   $('#qrResult').hidden = true;
 }
 
@@ -1885,21 +2445,57 @@ if (qrDropZone) {
 }
 
 async function submitQrBlob(blob, filename = 'qr-capture.png') {
+  if (!capabilities.capabilitiesConfirmed || !capabilities.qrScan) {
+    renderResultError('QR', 'QR checks need a confirmed backend.', { error_code: 'QR_BACKEND_UNAVAILABLE' });
+    return;
+  }
+  let source = null;
+  let objectUrl = '';
+  try {
+    if (typeof createImageBitmap === 'function') {
+      source = await createImageBitmap(blob);
+    } else {
+      objectUrl = URL.createObjectURL(blob);
+      source = new Image();
+      source.src = objectUrl;
+      await source.decode();
+    }
+    const decoded = await window.NexGuardQrDecoder.decodeQr(source);
+    if (!decoded.ok) {
+      renderResultError('QR', QR_IMAGE_ERROR_TEXT[decoded.error] || QR_IMAGE_ERROR_TEXT.IMAGE_UNREADABLE,
+        { error_code: decoded.error });
+      return;
+    }
+    await submitQrContent(decoded.content, 'browser_image', filename);
+  } catch {
+    renderResultError('QR', QR_IMAGE_ERROR_TEXT.IMAGE_UNREADABLE, { error_code: 'IMAGE_UNREADABLE' });
+  } finally {
+    if (typeof source?.close === 'function') source.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function submitQrContent(content, source, historyLabel = 'QR code') {
   if (state.busy) return;
   setBusyUI(true);
   const el = $('#qrResult');
   el.hidden = false; el.dataset.tone = 'idle';
-  el.innerHTML = '<div class="rp-busy"><div class="rp-spinner"></div><div><h2>Decoding QR &amp; checking…</h2><p>Extracting content safely without visiting any links.</p></div></div>';
+  el.innerHTML = '<div class="rp-busy" role="status" aria-live="polite"><div class="rp-spinner" aria-hidden="true"></div><div><h2>Checking decoded QR…</h2><p>Only the decoded text is sent for analysis. NexGuard never opens extracted links.</p></div></div>';
   try {
-    const fd = new FormData();
-    fd.append('file', blob, filename);
-    if ($('#qrExternalLookupConsent')?.checked) fd.append('allow_external_lookups', 'true');
-    const data = await apiRequest('/api/scan/qr', { method: 'POST', body: fd });
+    const data = await apiRequest('/api/scan/qr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content,
+        source,
+        allow_external_lookups: $('#qrExternalConsent')?.checked === true
+      })
+    });
     renderResult('QR', data);
-    if (data.status !== 'qr_non_url') {
-      if (state.user) { try { await loadServerHistory(); } catch { /* optional */ } }
-      else addHistory(data.target_name || filename, 'QR', historyStatusForScan(data), data.risk_level);
-    }
+    if (state.user && data.scan_id) { try { await loadServerHistory(); } catch { /* optional */ } }
+    else addHistory(data.target_name || historyLabel, 'QR', historyStatusForScan(data), data.risk_level, {
+      externalConsented: data.external_lookups ? Boolean(data.external_lookups.consented) : null
+    });
   } catch (err) {
     renderResultError('QR', friendlyError(err), err);
   } finally {
@@ -1907,12 +2503,12 @@ async function submitQrBlob(blob, filename = 'qr-capture.png') {
   }
 }
 
-$('#scanQrImageButton')?.addEventListener('click', () => {
-  if (!capabilities.qrScan || !capabilities.qrImageUpload) {
-    toast('QR image uploads are disabled in this hosted deployment.');
+$('#scanQrImageButton')?.addEventListener('click', async () => {
+  if (!capabilities.capabilitiesConfirmed || !capabilities.qrScan) {
+    toast('QR checks need a confirmed backend.');
     return;
   }
-  if (!state.chosenQr) { toast('Choose a QR image or use your camera first.'); return; }
+  if (!state.chosenQr) { toast('Choose a QR image or scan with your camera first.'); return; }
   submitQrBlob(state.chosenQr, state.chosenQr.name);
 });
 
@@ -1929,12 +2525,12 @@ function stopQrCamera() {
 }
 
 $('#startQrCameraButton')?.addEventListener('click', async () => {
-  if (!capabilities.qrScan) {
+  if (!capabilities.capabilitiesConfirmed || !capabilities.qrScan) {
     toast('QR scanning requires a configured NexGuard backend.');
     return;
   }
   if (!navigator.mediaDevices?.getUserMedia) {
-    toast('Camera access is not supported in this browser. Upload a QR image instead.');
+    toast('Camera access is not supported in this browser. Select a QR image instead.');
     return;
   }
   try {
@@ -1946,7 +2542,7 @@ $('#startQrCameraButton')?.addEventListener('click', async () => {
     $('#stopQrCameraButton').hidden = false;
     $('#qrCameraStatus').textContent = 'Camera ready. Hold a single QR code steady and click Capture & scan frame.';
   } catch {
-    toast('Could not access camera. Check permissions or upload a QR image.');
+    toast('Could not access camera. Check permissions or select a QR image.');
   }
 });
 
@@ -1960,48 +2556,25 @@ $('#captureQrFrameButton')?.addEventListener('click', async () => {
   canvas.height = video.videoHeight;
   canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
 
-  if ('BarcodeDetector' in window) {
-    try {
-      const detector = new BarcodeDetector({ formats: ['qr_code'] });
-      const codes = await detector.detect(canvas);
-      if (codes.length === 1 && codes[0].rawValue) {
-        stopQrCamera();
-        setBusyUI(true);
-        try {
-          const data = await apiRequest('/api/scan/qr', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content: codes[0].rawValue, allow_external_lookups: $('#qrExternalLookupConsent')?.checked === true })
-          });
-          renderResult('QR', data);
-          if (data.status !== 'qr_non_url') {
-            if (state.user) { try { await loadServerHistory(); } catch { /* optional */ } }
-            else addHistory(data.target_name || 'Camera QR', 'QR', historyStatusForScan(data), data.risk_level);
-          }
-        } catch (err) {
-          renderResultError('QR', friendlyError(err), err);
-        } finally {
-          setBusyUI(false);
-        }
-        return;
-      }
-    } catch { /* fall back to server-side image decode */ }
+  const decoded = await window.NexGuardQrDecoder.decodeQr(canvas);
+  if (!decoded.ok) {
+    renderResultError('QR', QR_IMAGE_ERROR_TEXT[decoded.error] || QR_IMAGE_ERROR_TEXT.IMAGE_UNREADABLE,
+      { error_code: decoded.error });
+    return;
   }
-
-  canvas.toBlob(blob => {
-    if (!blob) { toast('Could not capture frame.'); return; }
-    stopQrCamera();
-    submitQrBlob(blob, 'camera-qr.png');
-  }, 'image/png');
+  stopQrCamera();
+  submitQrContent(decoded.content, 'browser_camera', 'Camera QR');
 });
 
 /* ---- Feedback Quality Dashboard ---- */
 async function loadFeedbackDashboard() {
+  const btn = $('#refreshFeedbackButton');
   if (!capabilities.feedback) {
     const bars = $('#feedbackCategoryBars');
     if (bars) bars.innerHTML = '<p class="muted-copy">Feedback quality metrics require a live NexGuard backend with persistent storage.</p>';
     return;
   }
+  if (btn) { btn.disabled = true; btn.textContent = 'Refreshing…'; }
   try {
     const data = await apiRequest('/api/feedback/summary');
     $('#fbTotalCount').textContent = String(data.total || 0);
@@ -2012,26 +2585,23 @@ async function loadFeedbackDashboard() {
 
     const bars = $('#feedbackCategoryBars');
     if (bars) {
-      bars.innerHTML = (data.categories || []).map(c => `
+      bars.innerHTML = (data.categories || []).map(c => {
+        const cnt = Number(c.count) || 0;
+        const pct = Math.max(0, Math.min(100, Number(c.percentage) || 0));
+        return `
         <div class="feedback-bar-row">
-          <div class="feedback-bar-head"><span>${escapeHTML(FEEDBACK_LABELS[c.category] || c.category)}</span><strong>${c.count} (${c.percentage}%)</strong></div>
-          <div class="feedback-track"><span style="width:${Math.min(100, c.percentage)}%"></span></div>
+          <div class="feedback-bar-head"><span>${escapeHTML(FEEDBACK_LABELS[c.category] || c.category)}</span><strong>${cnt} (${pct}%)</strong></div>
+          <div class="feedback-track"><span style="width:${pct}%"></span></div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
     const recent = $('#feedbackRecentList');
-    if (recent) {
-      const items = data.recent || [];
-      recent.innerHTML = items.length ? items.map(item => `
-        <div class="report-row"><div>
-          <strong>${escapeHTML(FEEDBACK_LABELS[item.category] || item.category)} · ${escapeHTML(item.target_type || 'GENERAL')}</strong>
-          <p>${escapeHTML(item.comment || 'No comment provided.')}</p>
-          <span class="fine-print">${escapeHTML(new Date(item.created_at).toLocaleString())}${item.scan_id ? ` · Scan ${escapeHTML(item.scan_id)}` : ''}</span>
-        </div></div>
-      `).join('') : '<p class="muted-copy">No feedback entries recorded yet.</p>';
-    }
+    if (recent) recent.textContent = 'Individual feedback notes are private and are not shown here. This dashboard displays aggregate category counts only.';
   } catch (err) {
     toast(friendlyError(err));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
   }
 }
 

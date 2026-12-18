@@ -1,7 +1,10 @@
 """APK manifest permissions, metadata, and signing certificate fingerprint. APKs are only read, never installed or run."""
 import hashlib
+import struct
+import xml.etree.ElementTree as ET
 import zipfile
 from .apk_manifest import read_manifest
+from .apk_signing import signing_fingerprints
 
 try:
     try:
@@ -132,6 +135,12 @@ def apk_analyze_basic(path):
                 i.filename.upper().endswith((".RSA", ".DSA", ".EC"))
                 for i in archive.infolist()
             )
+        signing = signing_fingerprints(path)
+        if signing:
+            metadata["cert_sha256"] = ", ".join(signing["sha256"])
+            metadata["cert_signature_scheme"] = signing["scheme"]
+        else:
+            metadata["cert_sha256"] = "Unavailable (signature not verified)"
         indicators = []
         for permission in perms:
             if permission in SENSITIVE:
@@ -143,7 +152,7 @@ def apk_analyze_basic(path):
             indicators.append({"type": "apk_risk", "severity": "medium", "title": "APK is marked debuggable",
                                "evidence": "Manifest declares android:debuggable=true."})
         return {"indicators": indicators, "metadata": metadata, "error": None}
-    except (ValueError, OSError, zipfile.BadZipFile, UnicodeError, OverflowError):
+    except (ValueError, OSError, zipfile.BadZipFile, UnicodeError, OverflowError, struct.error, ET.ParseError):
         return {"indicators": [], "metadata": None, "error": "APK manifest could not be read within safety limits."}
 
 

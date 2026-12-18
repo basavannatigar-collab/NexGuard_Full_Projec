@@ -3,6 +3,7 @@ import unittest
 import os
 import tempfile
 
+import test_bootstrap  # noqa: F401, before importing application modules
 import db
 
 

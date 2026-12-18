@@ -8,6 +8,7 @@ if __name__ != "__main__":
     raise unittest.SkipTest("Run test_backend.py directly; it is not a discovery module.")
 
 import glob, io, os, tempfile
+import test_bootstrap  # noqa: F401, before importing application modules
 test_tmp = tempfile.mkdtemp()
 os.environ["NEXGUARD_DB"] = os.path.join(test_tmp, "t.db")
 os.environ["NEXGUARD_BLOCKLIST"] = os.path.join(test_tmp, "blocklist.txt")
@@ -253,3 +254,4 @@ blocked_login = rate_client.post("/api/login", json={"email": "nobody@example.co
 check("auth limiter returns 429 after 5 attempts", auth_response.status_code == 401 and blocked_login.status_code == 429)
 check("temp folder empty", not os.listdir(main.TMP_DIR))
 print("\nALL GOOD" if ok else "\nSOMETHING FAILED")
+raise SystemExit(0 if ok else 1)

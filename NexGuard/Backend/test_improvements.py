@@ -16,6 +16,8 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
+import test_bootstrap  # noqa: F401, before importing application modules
+from contextlib import closing
 from unittest.mock import patch
 
 from PIL import Image
@@ -87,7 +89,8 @@ class ProviderResultContractTest(unittest.TestCase):
         }), patch.object(file_hash_reputation, "_malwarebazaar", return_value={
             "status": "warning_found", "detail": "Known malware match.",
         }):
-            response = file_hash_reputation.lookup_sha256("b" * 64, consent=True)
+            from test_provider_guard import Store
+            response = file_hash_reputation.lookup_sha256("b" * 64, consent=True, store=Store())
         self.assertEqual([item["status"] for item in response["provider_results"]], ["ok", "ok"])
         self.assertEqual([item["verdict"] for item in response["provider_results"]], ["context", "match"])
         self.assertTrue(all(item["data_sent"] == "sha256_only" for item in response["provider_results"]))
@@ -114,11 +117,16 @@ class ProviderResultContractTest(unittest.TestCase):
 
 
 class NexGuardImprovementsTest(unittest.TestCase):
+    def reset_provider_state(self):
+        with closing(db._conn()) as conn, conn:
+            conn.execute("DELETE FROM provider_cache")
+
     def setUp(self):
         self._notification_patch = patch.object(main, "notify_operator")
         self._notification_patch.start()
         self.client = main.app.test_client()
         main.clear_rate_limits()
+        self.reset_provider_state()
         with open(os.environ["NEXGUARD_BLOCKLIST"], "w") as f:
             f.write("")
 
@@ -1593,7 +1601,7 @@ class NexGuardImprovementsTest(unittest.TestCase):
                 patch.object(main, "MAX_MB", 4), \
                 patch.dict(os.environ, {"NEXGUARD_MAX_UPLOAD_MB": "100"}):
             self.assertEqual(main._configured_max_upload_mb(), 4)
-            self.assertEqual(main.max_request_body_bytes(4), 4_256_000)
+            self.assertEqual(main.max_request_body_bytes(4), 4_000_000)
             self.assertLess(main.max_request_body_bytes(4), 4_500_000)
             self.assertEqual(
                 main.hosted_file_upload_limit_message(),
@@ -1798,7 +1806,7 @@ class NexGuardImprovementsTest(unittest.TestCase):
         # 4. Provider states: threat match, timeout, HTTP 509 rate limit, missing credentials, and no-secret leakage
         def mock_mixed(req, timeout=4):
             if "safebrowsing.googleapis.com" in req.full_url:
-                return FakeResp({"matches": [{"threatType": "SOCIAL_ENGINEERING"}]})
+                return FakeResp({"threats": [{"threatTypes": ["SOCIAL_ENGINEERING"]}]})
             if "phishtank.com" in req.full_url:
                 raise urllib.error.HTTPError(req.full_url, 509, "Rate Limit", None, None)
             raise TimeoutError("timed out")
@@ -1809,13 +1817,14 @@ class NexGuardImprovementsTest(unittest.TestCase):
         self.assertEqual(mixed["status"], "threat_detected")
         mixed_engs = {e["id"]: e for e in mixed["coverage"]["engines"]}
         self.assertEqual(mixed_engs["safe_browsing"]["status"], "warning_found")
-        self.assertEqual(mixed_engs["phishtank"]["status"], "failed")
+        self.assertEqual(mixed_engs["phishtank"]["status"], "rate_limited")
         self.assertEqual(mixed_engs["domain_age"]["status"], "timed_out")
         blob = json.dumps(mixed)
         self.assertNotIn("very-secret-gsb-999", blob)
         self.assertNotIn("very-secret-pt-888", blob)
 
         # 5. Consent granted, keys missing, and RDAP fails -> explains no external provider ran while local checks ran
+        self.reset_provider_state()
         with patch.dict(os.environ, {"GSB_API_KEY": "", "PHISHTANK_API_KEY": ""}), \
              patch("analyzers.url_analyzer.urllib.request.urlopen", side_effect=TimeoutError("rdap down")):
             none_ran = self.client.post("/api/scan/url", json={"url": "https://all-ext-down.example/x", "allow_external_lookups": True}).get_json()
@@ -1848,8 +1857,10 @@ class NexGuardImprovementsTest(unittest.TestCase):
         rdap_response = FakeResponse({"events": [{"eventAction": "registration", "eventDate": "2020-01-01T00:00:00Z"}]})
         with patch.dict(os.environ, {"GSB_API_KEY": "", "PHISHTANK_API_KEY": ""}), \
              patch("analyzers.url_analyzer.urllib.request.urlopen", return_value=rdap_response) as external_request:
-            first = url_analyzer.analyze_url("https://cache-status.example/first", allow_external_lookups=True)
-            second = url_analyzer.analyze_url("https://cache-status.example/second", allow_external_lookups=True)
+            from test_provider_guard import Store
+            store = Store()
+            first = url_analyzer.analyze_url("https://cache-status.example/first", allow_external_lookups=True, store=store)
+            second = url_analyzer.analyze_url("https://cache-status.example/second", allow_external_lookups=True, store=store)
 
         self.assertEqual(external_request.call_count, 1)
         self.assertEqual(first["external_lookups"]["ran"], ["Domain Age / RDAP"])
@@ -2190,9 +2201,10 @@ class NexGuardImprovementsTest(unittest.TestCase):
             ext_steps = {s["id"]: s["status"] for s in ext_data["pipeline_steps"]}
             self.assertEqual(ext_steps["https_domain_age"], "timed_out")
 
-        # Complete external scan (both GSB and RDAP completed) caches immediately, then refreshes past 1800s
+        # Provider caches are reused immediately and refreshed after their expiry.
+        self.reset_provider_state()
         with patch.dict(os.environ, {"GSB_API_KEY": "test-gsb-key"}), \
-             patch.object(url_analyzer, "_gsb", return_value=[]), \
+             patch.object(url_analyzer, "_gsb", return_value={"hits": [], "cache_seconds": 1800}) as gsb, \
              patch.object(url_analyzer, "_rdap_domain_age", return_value=(365, "2025-01-01T00:00:00Z", False)):
             first = self.client.post(
                 "/api/scan/url",
@@ -2204,18 +2216,22 @@ class NexGuardImprovementsTest(unittest.TestCase):
                 "/api/scan/url",
                 json={"url": "https://ttl-check.example/page", "allow_external_lookups": True},
             ).get_json()
-            self.assertTrue(immediate.get("already_scanned"))
+            self.assertFalse(immediate.get("already_scanned"))
+            self.assertEqual(gsb.call_count, 1)
 
             stale_iso = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
             from contextlib import closing
             with closing(db._conn()) as c, c:
                 c.execute("UPDATE scans SET created_at = ? WHERE target_name = ?", (stale_iso, "ttl-check.example"))
+                c.execute("UPDATE provider_cache SET expires_at = ? WHERE provider = ?", (stale_iso, "safe_browsing"))
+            db.clear_rate_limits()
 
             refreshed = self.client.post(
                 "/api/scan/url",
                 json={"url": "https://ttl-check.example/page", "allow_external_lookups": True},
             ).get_json()
             self.assertFalse(refreshed.get("already_scanned"))
+            self.assertEqual(gsb.call_count, 2)
 
             # Local-only cache remains distinct from consented external cache
             local_only = self.client.post(

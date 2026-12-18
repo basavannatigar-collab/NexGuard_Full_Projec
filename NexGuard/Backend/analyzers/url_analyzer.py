@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 import json, os, re, socket, time, urllib.error, urllib.request
 from urllib.parse import urlencode, urlparse
 from .providers import result as provider_result
+from . import feed_snapshot
+from .providers import guard
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLOCKLIST_PATH = os.environ.get("NEXGUARD_BLOCKLIST", os.path.join(BASE, "feeds", "blocklist.txt"))
@@ -157,16 +159,20 @@ def _load_blocklist():
 
 def _gsb(url):
     gsb_key = _gsb_key()
-    body = json.dumps({"client": {"clientId": "nexguard", "clientVersion": "1.0"},
-                       "threatInfo": {"threatTypes": ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE",
-                                                      "POTENTIALLY_HARMFUL_APPLICATION"],
-                                      "platformTypes": ["ANY_PLATFORM"], "threatEntryTypes": ["URL"],
-                                      "threatEntries": [{"url": url}]}}).encode()
-    req = urllib.request.Request("https://safebrowsing.googleapis.com/v4/threatMatches:find?key=" + gsb_key,
-                                 data=body, headers={"Content-Type": "application/json"})
+    query = urlencode({"urls": url, "key": gsb_key})
+    req = urllib.request.Request("https://safebrowsing.googleapis.com/v5/urls:search?" + query,
+                                 headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=4) as r:
         payload = json.loads(_read_bounded_response(r).decode("utf-8"))
-        return [m.get("threatType", "") for m in payload.get("matches", [])]
+        threats = payload.get("threats", [])
+        if not isinstance(threats, list) or any(
+                not isinstance(match, dict) or not isinstance(match.get("threatTypes", []), list)
+                for match in threats):
+            raise ValueError("Invalid Safe Browsing response")
+        duration = re.fullmatch(r"(\d{1,9})(?:\.(\d{1,9}))?s", str(payload.get("cacheDuration", "")))
+        seconds = float(duration.group(1) + "." + (duration.group(2) or "0")) if duration else 0
+        return {"hits": [t for match in threats for t in match.get("threatTypes", []) if isinstance(t, str)],
+                "cache_seconds": seconds}
 
 
 def _phishtank(url):
@@ -228,8 +234,12 @@ def _rdap_domain_age(reg):
 def blocklist_status():
     loaded = _load_blocklist()
     mtime = _bl["mtime"]
+    snapshot = feed_snapshot.load() or {}
+    if snapshot:
+        mtime = max(mtime or 0, feed_snapshot.oldest_fetched_at() or 0)
     age = max(0.0, (time.time() - mtime) / 86400) if mtime is not None else None
-    return {"loaded": loaded, "count": len(_bl["hosts"]) + len(_bl["urls"]),
+    return {"loaded": loaded or bool(snapshot), "count": len(_bl["hosts"]) + len(_bl["urls"]) + sum(map(len, snapshot.values())),
+            "snapshot_sources": sorted(snapshot),
             "age_days": round(age, 2) if age is not None else None, "mtime": mtime}
 
 
@@ -248,7 +258,7 @@ def _scrub_provider_keys(text):
     return out
 
 
-def analyze_url(url, allow_external_lookups=False):
+def analyze_url(url, allow_external_lookups=False, store=None):
     allow_external_lookups = allow_external_lookups is True
     u = urlparse(url)
     host = (u.hostname or "").lower()
@@ -269,29 +279,42 @@ def analyze_url(url, allow_external_lookups=False):
 
     # ---- layer 2 first: reputation ----
     checked, notes = [], []
-    blocklist_loaded = _load_blocklist()
+    text_blocklist_loaded = _load_blocklist()
+    snapshot = feed_snapshot.load() or {}
+    blocklist_loaded = text_blocklist_loaded or bool(snapshot)
     blocklist_hit = False
     if blocklist_loaded:
         checked.append("blocklist")
-        if host in _bl["hosts"] or normalize(url) in _bl["urls"]:
+        snapshot_hits = feed_snapshot.match(normalize(url)) if snapshot else []
+        if (text_blocklist_loaded and (host in _bl["hosts"] or normalize(url) in _bl["urls"])) or snapshot_hits:
             blocklist_hit = True
             add("high", "Listed as a known malicious or phishing link",
-                "Found in the local threat blocklist.", "known_bad_url",
+                "Found in the local threat blocklist." + (" Snapshot source: " + ", ".join(snapshot_hits) + "." if snapshot_hits else ""), "known_bad_url",
                 step="threat_feed", source="Local Threat Blocklist")
 
+    sent_providers = set()
     gsb_key = _gsb_key()
     gsb_state = "not_run" if not allow_external_lookups else "unavailable"
     gsb_hit = False
     if gsb_key and allow_external_lookups:
         try:
-            hits = _gsb(url)
+            gsb, gsb_cached = guard.run('safe_browsing', url, lambda: _gsb(url), store,
+                                        ttl=lambda value: value.get("cache_seconds", 0) if isinstance(value, dict) else 0)
+            if not gsb_cached:
+                sent_providers.add("safe_browsing")
+            hits = gsb.get("hits", []) if isinstance(gsb, dict) else gsb
             checked.append("safe_browsing")
-            gsb_state = "completed"
+            gsb_state = "cached" if gsb_cached else "completed"
             if hits:
                 gsb_hit = True
                 add("high", "Google Safe Browsing lists this link",
                     "Threat type: " + ", ".join(sorted(set(hits))), "known_bad_url",
                     step="threat_feed", source="Google Safe Browsing")
+        except guard.LookupStopped as e:
+            if e.attempted:
+                sent_providers.add("safe_browsing")
+            gsb_state = e.status
+            notes.append("Safe Browsing lookup did not run: " + e.status + ".")
         except (socket.timeout, TimeoutError) as e:
             gsb_state = "timed_out"
             notes.append(f"Safe Browsing lookup timed out: {_scrub_provider_keys(e)}")
@@ -307,14 +330,21 @@ def analyze_url(url, allow_external_lookups=False):
     phishtank_hit = False
     if phishtank_key and allow_external_lookups:
         try:
-            phish_match, _ = _phishtank(url)
+            phish_match, phish_cached = guard.run('phishtank', url, lambda: _phishtank(url)[0], store)
+            if not phish_cached:
+                sent_providers.add("phishtank")
             checked.append("phishtank")
-            phishtank_state = "completed"
+            phishtank_state = "cached" if phish_cached else "completed"
             if phish_match:
                 phishtank_hit = True
                 add("high", "PhishTank lists this URL as verified phishing",
                     "PhishTank's community database marks the URL as verified and currently valid.",
                     "known_bad_url", step="threat_feed", source="PhishTank")
+        except guard.LookupStopped as e:
+            if e.attempted:
+                sent_providers.add("phishtank")
+            phishtank_state = e.status
+            notes.append("PhishTank lookup did not run: " + e.status + ".")
         except urllib.error.HTTPError as e:
             phishtank_state = "failed"
             notes.append("PhishTank rate limit reached (HTTP 509)." if e.code == 509 else f"PhishTank HTTP {e.code}")
@@ -342,7 +372,11 @@ def analyze_url(url, allow_external_lookups=False):
     domain_age_cached = False
     if not raw_ip and allow_external_lookups:
         try:
-            domain_age_days, _, domain_age_cached = _rdap_domain_age(reg)
+            age_result, guard_cached = guard.run('rdap', reg, lambda: _rdap_domain_age(reg), store)
+            domain_age_days, _, domain_age_cached = age_result
+            if not guard_cached and not domain_age_cached:
+                sent_providers.add("rdap")
+            domain_age_cached = domain_age_cached or guard_cached
             if domain_age_days is not None:
                 domain_age_state = "cached" if domain_age_cached else "completed"
                 if domain_age_days < RDAP_NEW_DOMAIN_DAYS:
@@ -353,6 +387,11 @@ def analyze_url(url, allow_external_lookups=False):
             else:
                 rdap_missing_date = True
                 domain_age_state = "unavailable"
+        except guard.LookupStopped as e:
+            if e.attempted:
+                sent_providers.add("rdap")
+            domain_age_state = e.status
+            notes.append("RDAP lookup did not run: " + e.status + ".")
         except (socket.timeout, TimeoutError):
             domain_age_state = "timed_out"
             notes.append("RDAP domain-age lookup timed out.")
@@ -501,18 +540,18 @@ def analyze_url(url, allow_external_lookups=False):
     external_cached = []
     if gsb_state == "completed":
         external_ran.append("Google Safe Browsing")
+    elif gsb_state == "cached":
+        external_cached.append("Google Safe Browsing")
     if phishtank_state == "completed":
         external_ran.append("PhishTank")
+    elif phishtank_state == "cached":
+        external_cached.append("PhishTank")
     if domain_age_state == "completed":
         external_ran.append("Domain Age / RDAP")
     elif domain_age_state == "cached":
         external_cached.append("Domain Age / RDAP")
     local_ran = ["URL Structure & Lookalike Checks"] + (["Local Threat Feed"] if blocklist_loaded else [])
-    configured_ext = {
-        "safe_browsing": bool(gsb_key),
-        "phishtank": bool(phishtank_key),
-        "rdap": not raw_ip,
-    }
+    configured_ext = {"safe_browsing": bool(gsb_key), "phishtank": bool(phishtank_key), "rdap": not raw_ip}
     provider_results = []
     for provider, legacy_status, data_sent in (
         ("safe_browsing", "warning_found" if gsb_hit else gsb_state, "url"),
@@ -532,8 +571,9 @@ def analyze_url(url, allow_external_lookups=False):
             summary={"safe_browsing": "Google Safe Browsing URL reputation lookup.",
                      "phishtank": "PhishTank URL reputation lookup.",
                      "rdap": "Domain registration metadata lookup."}[provider],
-            data_sent=data_sent if allow_external_lookups and configured_ext[provider] else "none",
-            cached=legacy_status == "cached",
+            data_sent=data_sent if provider in sent_providers else "none",
+            cached={"safe_browsing": gsb_state, "phishtank": phishtank_state,
+                    "rdap": domain_age_state}[provider] == "cached",
         ))
     if not allow_external_lookups:
         ext_summary = (

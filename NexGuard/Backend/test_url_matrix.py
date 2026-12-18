@@ -28,6 +28,8 @@ FEED = BACKEND / "feeds" / "blocklist.txt"
 if __name__ != "__main__":
     raise unittest.SkipTest("Run test_url_matrix.py directly; it is an audit script.")
 
+sys.path.insert(0, str(BACKEND))
+import test_bootstrap  # noqa: F401, before importing application modules
 # Isolated DB; use the checked-in local feed and disable optional integrations.
 _tmp = tempfile.TemporaryDirectory(prefix="nexguard-url-matrix-")
 os.environ["NEXGUARD_DB"] = str(Path(_tmp.name) / "matrix.sqlite3")

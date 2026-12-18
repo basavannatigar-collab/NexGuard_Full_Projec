@@ -9,6 +9,7 @@ from unittest.mock import patch
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_bootstrap  # noqa: F401, before importing application modules
 from scripts import seed_scan_history
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

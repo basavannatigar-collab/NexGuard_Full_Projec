@@ -85,17 +85,17 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from flask.sessions import SecureCookieSessionInterface
 if __package__:
-    from .analyzers.providers import metadefender
+    from .analyzers.providers import metadefender, reputation, result as provider_result
     from . import db
     from .risk_engine import build_why_breakdown, compute_risk
-    from .analyzers import apk_analyzer, file_analyzer, file_hash_reputation, qr_analyzer, url_analyzer, yara_scan
+    from .analyzers import apk_analyzer, file_analyzer, file_hash_reputation, qr_analyzer, url_analyzer, yara_scan, static_formats
     from .analyzers.file_analyzer import analyze_file, get_sha256
     from .analyzers.url_analyzer import analyze_url
 else:
-    from analyzers.providers import metadefender
+    from analyzers.providers import metadefender, reputation, result as provider_result
     import db
     from risk_engine import build_why_breakdown, compute_risk
-    from analyzers import apk_analyzer, file_analyzer, file_hash_reputation, qr_analyzer, url_analyzer, yara_scan
+    from analyzers import apk_analyzer, file_analyzer, file_hash_reputation, qr_analyzer, url_analyzer, yara_scan, static_formats
     from analyzers.file_analyzer import analyze_file, get_sha256
     from analyzers.url_analyzer import analyze_url
 
@@ -318,7 +318,7 @@ def home():
 
 def backend_capabilities():
     persistence_ready = db.USE_POSTGRES or not HOSTED_RUNTIME
-    uploads_enabled = persistence_ready and not HOSTED_DISABLE_UPLOADS and MAX_MB > 0
+    uploads_enabled = persistence_ready and not HOSTED_DISABLE_UPLOADS and MAX_MB > 0 and (not HOSTED_RUNTIME or metadefender.configured())
     complaints_enabled = persistence_ready and not DISABLE_COMPLAINTS_STORAGE
     url_src = url_analyzer.sources()
     return {
@@ -327,8 +327,9 @@ def backend_capabilities():
         "apiConfigured": True,
         "fileScan": uploads_enabled,
         "apkScan": uploads_enabled,
-        "urlScan": persistence_ready,
-        "qrScan": persistence_ready,
+        "urlScan": True,
+        "qrScan": True,
+        "externalLookupAvailable": persistence_ready,
         "qrImageUpload": not HOSTED_RUNTIME and not HOSTED_DISABLE_UPLOADS,
         "accounts": complaints_enabled,
         "complaintsSubmit": complaints_enabled,
@@ -341,6 +342,7 @@ def backend_capabilities():
         "persistence": "postgres" if db.USE_POSTGRES else "none" if HOSTED_RUNTIME else ("none" if DISABLE_COMPLAINTS_STORAGE else PERSISTENCE_MODE),
         "hostedRuntime": HOSTED_RUNTIME,
         "externalProviders": {
+            "reputation": reputation.configuration(),
             "metadefender": {"configured": metadefender.configured(), "fileSharingRequired": True},
             "fileHashReputation": {
                 "circlHashlookup": True,
@@ -459,6 +461,11 @@ def _ip_hash():
 @app.before_request
 def apply_rate_limits():
     endpoint = request.endpoint
+    if (HOSTED_RUNTIME and endpoint in ("scan_file", "scan_apk")
+            and request.content_length is not None
+            and request.content_length > MAX_MB * UPLOAD_UNIT_BYTES):
+        return err(hosted_file_upload_limit_message(), 413, error_code="FILE_TOO_LARGE",
+                   next_action=f"Choose a file of {MAX_MB} MB or smaller.")
     # Signed-cookie sessions are client-side; a missing user row revokes every old cookie.
     user_id = session.get("user_id")
     if user_id is not None:
@@ -468,6 +475,10 @@ def apply_rate_limits():
             session.clear()
     if HOSTED_RUNTIME and not db.USE_POSTGRES:
         if endpoint in ("health", "config_js", "providers_status"):
+            return None
+        # Stateless local analysis is safe without a database. External lookups
+        # are disabled in the pipeline because durable quotas are unavailable.
+        if endpoint in ("scan_url", "scan_qr"):
             return None
         return err("The hosted API needs its durable database configured before it can process this request.",
                    503, error_code="PERSISTENCE_UNAVAILABLE",
@@ -1579,6 +1590,9 @@ def _url_coverage(url_result):
     safe_browsing_detail = {
         "warning_found": "Google Safe Browsing reported a threat match.",
         "completed": "Checked Google Safe Browsing API with no match.",
+        "cached": "Using a cached Google Safe Browsing result; no request was made.",
+        "rate_limited": "Google Safe Browsing budget was reached.",
+        "quota_exhausted": "Google Safe Browsing daily budget was reached.",
         "timed_out": "Google Safe Browsing request timed out.",
         "failed": "Google Safe Browsing request failed or was rate-limited.",
         "not_run": "Not run because external lookup consent was off.",
@@ -1588,6 +1602,9 @@ def _url_coverage(url_result):
     phishtank_detail = {
         "warning_found": "PhishTank marked this URL as verified phishing.",
         "completed": "Checked the PhishTank URL reputation API with no match.",
+        "cached": "Using a cached PhishTank result; no request was made.",
+        "rate_limited": "PhishTank rate limit was reached.",
+        "quota_exhausted": "PhishTank daily budget was reached.",
         "timed_out": "PhishTank lookup timed out.",
         "failed": "PhishTank lookup failed or was rate-limited.",
         "not_run": "Not run because external lookup consent was off.",
@@ -1647,7 +1664,7 @@ def _url_coverage(url_result):
             ),
         },
     ]
-    return _coverage_summary(engines)
+    return _coverage_summary(engines + list(url_result.get("extra_engines", [])))
 
 
 def _inconclusive_details(kind, errors, engines, url_result=None):
@@ -1799,9 +1816,9 @@ def run_engines(path, name, sha, kind):
         ex = ThreadPoolExecutor(max_workers=2 if kind == "APK" else 1)
         apk_timed_out = False
         try:
-            f_yara = ex.submit(yara_scan.yara_scan, path)
+            f_yara = None if HOSTED_RUNTIME else ex.submit(yara_scan.yara_scan, path)
             f_apk = ex.submit(apk_analyzer.apk_analyze_basic if HOSTED_RUNTIME else apk_analyzer.apk_analyze, path) if kind == "APK" else None
-            yar = f_yara.result()
+            yar = f_yara.result() if f_yara else {"indicators": [], "error": None, "ran": False, "engine_status": "unavailable"}
             if f_apk is not None:
                 try:
                     apk_part = f_apk.result(timeout=60)
@@ -1833,6 +1850,7 @@ def run_engines(path, name, sha, kind):
             "scope": "local",
             "status": yara_status,
             "detail": yar.get("error") or (
+                "Native YARA is disabled on hosted deployments." if HOSTED_RUNTIME and yara_status == "unavailable" else
                 "Skipped because bounded archive safety limits were exceeded." if yara_status == "not_run"
                 else ("Matched custom YARA pattern rule(s)." if yara_status == "warning_found"
                       else ("Ran the configured custom YARA rules; this limited ruleset cannot prove a file is safe." if yar.get("ran")
@@ -1840,6 +1858,15 @@ def run_engines(path, name, sha, kind):
             ),
         },
     ]
+    if HOSTED_RUNTIME and not stop_deep_scan:
+        extension = os.path.splitext(name)[1].lstrip(".").lower()
+        format_info = static_formats.inspect(path, extension)
+        if format_info:
+            engines.append({"id": "static_format", "name": "Static format inspection", "scope": "local",
+                            "status": format_info["status"], "detail": format_info["detail"]})
+            if format_info["status"] == "warning_found":
+                indicators.append({"type": "suspicious_file", "severity": "medium", "title": "PDF contains active-content indicators",
+                                   "evidence": format_info["detail"]})
     if archive_info.get("status", "not_applicable") != "not_applicable":
         engines.append({
             "id": "archive_inspection",
@@ -1917,7 +1944,8 @@ def health():
                    capabilities=backend_capabilities(),
                    engines={"yara": yara_scan.AVAILABLE,
                             "circl_hashlookup": True, "malwarebazaar": file_hash_reputation.configured()["malwarebazaar"],
-                            "apk_permissions": apk_analyzer.AVAILABLE, "qr_decoder": qr_analyzer.AVAILABLE},
+                            "apk_permissions": HOSTED_RUNTIME or apk_analyzer.AVAILABLE, "qr_decoder": qr_analyzer.AVAILABLE,
+                            "browser_qr_decoder": True},
                    mail={"configured": MAIL_STATUS["configured"], "provider": MAIL_STATUS["provider"],
                          "user": MAIL_STATUS["user"],
                          "host": "smtp.gmail.com" if MAIL_STATUS["provider"] == "smtp" else None,
@@ -1945,9 +1973,8 @@ def providers_status():
          "dataSent": "none", "limit": "Local feed only; no provider request."},
         {"id": "metadefender", "configured": metadefender.configured(), "dataSent": "file_with_consent",
          "limit": "Up to 4 MB on hosted deployments; separate file-sharing consent required."},
-        {"id": "virustotal", "configured": False, "dataSent": "none",
-         "limit": "Not integrated; no VirusTotal data is requested."},
     ]
+    providers.extend({"id": name, **info} for name, info in reputation.configuration().items())
     return jsonify(providers=providers,
                    binaryUploads={"enabled": bool(backend_capabilities()["fileScan"]),
                                   "maxUploadMb": backend_capabilities()["maxUploadMb"]})
@@ -1981,7 +2008,7 @@ def scan_upload(kind):
         return err("Please send a file with an .apk extension.", 400, error_code="INVALID_APK_EXTENSION",
                    next_action="Select a genuine .apk Android package file.")
     # Multipart values are strings; only an explicit literal true opts in.
-    allow_external = False if raw_hosted else request.form.get("allow_external_lookups", "").strip().lower() == "true"
+    allow_external = (request.headers.get("X-NexGuard-Hash-Consent", "") if raw_hosted else request.form.get("allow_external_lookups", "")).strip().lower() == "true"
     if not scan_lock.acquire(blocking=False):
         return err("Another scan is running. Please try again in a moment.", 429, error_code="SCAN_BUSY",
                    next_action="Wait a few seconds for the active scan to finish.")
@@ -2012,21 +2039,47 @@ def scan_upload(kind):
         diag_id = new_diagnostics_id()
         indicators, errors, ready, engines, apk_info = run_engines(path, name, sha, kind)
         if HOSTED_RUNTIME:
-            cloud = metadefender.scan_file(path, consent=cloud_consent)
+            cloud = metadefender.scan_file_cached(path, sha, owner_key, consent=cloud_consent, store=db)
             engines.append({"id": "metadefender", "name": "MetaDefender Cloud", "scope": "external",
-                            "status": "warning_found" if cloud["verdict"] == "match" else "completed" if cloud["status"] == "ok" else cloud["status"],
+                            "status": "warning_found" if cloud["verdict"] in ("match", "context") else "completed" if cloud["status"] == "ok" else cloud["status"],
                             "detail": cloud["summary"]})
             if cloud["verdict"] == "match":
-                indicators.append({"type": "known_malware", "severity": "high", "title": "MetaDefender reported a threat",
+                indicators.append({"type": "known_malware_hash", "severity": "high", "title": "MetaDefender reported a threat",
+                                   "evidence": cloud["summary"], "source": "MetaDefender Cloud"})
+            elif cloud["verdict"] == "context":
+                indicators.append({"type": "suspicious", "severity": "medium", "title": "MetaDefender reported a suspicious result",
                                    "evidence": cloud["summary"], "source": "MetaDefender Cloud"})
             ready = cloud["status"] == "ok"
-        external_hash = file_hash_reputation.lookup_sha256(sha, consent=allow_external)
+        external_hash = file_hash_reputation.lookup_sha256(sha, consent=allow_external, store=db)
+        vt = reputation.lookup("virustotal", sha, consent=allow_external, store=db)
+        mh = reputation.lookup("meta_hash", sha, consent=allow_external, store=db)
+        hash_match = vt["verdict"] == "match" or mh["verdict"] == "match" or any(i.get("type") == "known_malware_hash" for i in external_hash["indicators"])
+        hybrid = (provider_result("hybrid_hash", "not_run", summary="A prior hash provider already reported a threat.") if hash_match
+                  else reputation.lookup("hybrid_hash", sha, consent=allow_external, store=db))
+        external_hash["provider_results"].extend([vt, mh, hybrid])
+        engines.append({"id": "hybrid_hash", "name": "Hybrid Analysis historical hash search", "scope": "external",
+                        "status": "warning_found" if hybrid["verdict"] in ("match", "context") else "completed" if hybrid["status"] == "ok" else "not_run" if hybrid["status"] in ("skipped_no_consent", "not_run") else "unavailable" if hybrid["status"] == "not_configured" else hybrid["status"],
+                        "detail": hybrid["summary"]})
+        if hybrid["verdict"] == "match":
+            indicators.append({"type": "known_malware_hash", "severity": "high", "title": "Hybrid Analysis historical report indicates malware", "evidence": hybrid["summary"], "source": "Hybrid Analysis"})
+        engines.append({"id": "meta_hash", "name": "MetaDefender hash lookup", "scope": "external",
+                        "status": "warning_found" if mh["verdict"] in ("match", "context") else "completed" if mh["status"] == "ok" else "not_run" if mh["status"] == "skipped_no_consent" else "unavailable" if mh["status"] == "not_configured" else mh["status"],
+                        "detail": mh["summary"]})
+        if mh["verdict"] == "match":
+            indicators.append({"type": "known_malware_hash", "severity": "high", "title": "MetaDefender hash report reports a threat", "evidence": mh["summary"], "source": "MetaDefender Cloud"})
+        engines.append({"id": "virustotal", "name": "VirusTotal hash lookup", "scope": "external",
+                        "status": "warning_found" if vt["verdict"] in ("match", "context") else "completed" if vt["status"] == "ok" else "not_run" if vt["status"] == "skipped_no_consent" else "unavailable" if vt["status"] == "not_configured" else vt["status"],
+                        "detail": vt["summary"]})
+        if vt["verdict"] == "match":
+            indicators.append({"type": "known_malware_hash", "severity": "high", "title": "VirusTotal hash report includes malicious detections", "evidence": vt["summary"], "source": "VirusTotal"})
         indicators.extend(external_hash["indicators"])
         engines.extend(external_hash["engines"])
         # CIRCL is contextual known-file information, not a malware verdict engine.
         # A completed YARA run or MalwareBazaar hash lookup can support a bounded result.
         mb_status = external_hash.get("statuses", {}).get("malwarebazaar")
         ready = ready or mb_status in ("completed", "warning_found")
+        if HOSTED_RUNTIME and cloud["status"] != "ok":
+            ready = False
         status, level, score, note, reason, next_actions = decide(indicators, errors, ready, kind, engines=engines)
         coverage = _coverage_summary(engines)
         risk = compute_risk(indicators)
@@ -2178,12 +2231,18 @@ def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups
     if error_resp is not None:
         return error_resp
 
+    stateless = HOSTED_RUNTIME and not db.USE_POSTGRES
+    if stateless:
+        allow_external_lookups = False
+
     owner_key = str(user_id) if user_id is not None else "guest"
     scan_kind = "qr" if qr_info is not None else "u"
     key = owner_key + ":" + scan_kind + ":" + hashlib.sha256(normal.encode()).hexdigest() + (":external" if allow_external_lookups else ":local")
     blocklist = url_analyzer.blocklist_status()
-    row, exists = fresh_row(key, URL_CACHE_HOURS, user_id, blocklist["mtime"])
-    if row and allow_external_lookups and _external_cache_stale(row):
+    row, exists = (None, False) if stateless else fresh_row(key, URL_CACHE_HOURS, user_id, blocklist["mtime"])
+    # Provider-specific cache expiry must be respected even when the overall
+    # scan record is still fresh, especially for Safe Browsing cacheDuration.
+    if row and allow_external_lookups:
         row = None
     if row:
         db.touch(key, user_id)
@@ -2193,7 +2252,15 @@ def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups
         return jsonify(payload)
 
     diag_id = new_diagnostics_id()
-    r = analyze_url(url, allow_external_lookups=allow_external_lookups)  # the link is NEVER visited
+    r = analyze_url(url, allow_external_lookups=allow_external_lookups, store=db if not stateless else None)  # the link is NEVER visited
+    extra = reputation.url_lookups(url, host, consent=allow_external_lookups, store=db)
+    r["external_lookups"]["provider_results"].extend(extra)
+    r["extra_engines"] = [{"id": p["provider"], "name": {"web_risk": "Google Web Risk", "otx": "AlienVault OTX", "abuseipdb": "AbuseIPDB", "urlscan": "urlscan historical search", "meta_url": "MetaDefender URL lookup"}[p["provider"]],
+                         "scope": "external", "status": "warning_found" if p["verdict"] == "match" else "completed" if p["status"] == "ok" else "not_run" if p["status"] == "skipped_no_consent" else "unavailable" if p["status"] == "not_configured" else p["status"],
+                         "detail": p["summary"]} for p in extra]
+    for p in extra:
+        if p["verdict"] == "match":
+            r["indicators"].append({"type": "known_bad_url", "severity": "high", "title": "External reputation provider reported a threat", "evidence": p["summary"], "source": p["provider"]})
     errors = [r["error"]] if r["error"] else []
     coverage = _url_coverage(r)
     status, level, score, note, reason, next_actions = decide(
@@ -2252,6 +2319,21 @@ def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups
             "code_count": 1,
         }
 
+    if stateless:
+        now = datetime.now(timezone.utc).isoformat()
+        payload = db.public({
+            "scan_id": "NG-" + uuid.uuid4().hex[:10].upper(), "status": status,
+            "risk_level": level, "risk_score": score, "note": note,
+            "target_name": host[:200], "target_type": "QR" if qr_info else "URL",
+            "size_bytes": None, "sha256": None, "created_at": now, "last_seen_at": now,
+            "times_submitted": 1, "indicators_json": json.dumps(r["indicators"]),
+            "meta_json": json.dumps(meta),
+        })
+        payload["history_saved"] = False
+        payload["external_lookup_unavailable"] = True
+        if qr_info:
+            _with_qr_coverage(payload, qr_info)
+        return jsonify(payload)
     if exists:
         row = db.update(key, host[:200], None, status, level, score, note, r["indicators"], user_id, meta=meta)
     else:
@@ -2372,6 +2454,13 @@ def scan_qr():
             "Inspect the decoded content above carefully before acting on it.",
             "Do not connect to unknown Wi-Fi networks or run unfamiliar URI schemes from QR codes.",
         ]
+        if HOSTED_RUNTIME and not db.USE_POSTGRES:
+            return jsonify({"scan_id": "NG-" + uuid.uuid4().hex[:10].upper(),
+                            "status": "qr_non_url", "risk_level": "UNDETERMINED", "risk_score": None,
+                            "target_name": classified["label"], "target_type": "QR",
+                            "note": "Decoded content is not a web URL.", "indicators": [],
+                            "coverage": non_url_coverage, "partial_result": True,
+                            "next_actions": next_actions, "qr_info": qr_info, "history_saved": False})
         # Keep a minimal history row for signed-in users. QR payloads can hold
         # Wi-Fi passwords, contact details, or other secrets. Do not persist the
         # raw content or a content-derived hash of it.

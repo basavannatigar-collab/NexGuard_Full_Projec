@@ -66,7 +66,15 @@ class _PostgresConnection:
     def close(self):
         if not self._closed:
             self._closed = True
-            self._pool.putconn(self._connection)
+            # Read-only queries also open transactions in psycopg. Return an
+            # idle connection to the pool without triggering pool warnings.
+            try:
+                if self._connection.info.transaction_status != 0:
+                    self._connection.rollback()
+            except Exception:
+                self._connection.close()
+            finally:
+                self._pool.putconn(self._connection)
 
     def __enter__(self):
         return self
@@ -106,7 +114,8 @@ def _pg_pool():
             max_size=max(1, min(int(os.environ.get("NEXGUARD_DB_POOL_SIZE", "4")), 8)),
             timeout=5,
             max_lifetime=300,
-            kwargs={"autocommit": False, "row_factory": dict_row},
+            kwargs={"autocommit": False, "row_factory": dict_row, "connect_timeout": 5,
+                    "prepare_threshold": None},
             open=True,
         )
     return _postgres_pool
@@ -361,6 +370,8 @@ def _init_postgres_db():
             UNIQUE(provider, scope, cache_key))""",
     )
     with closing(_conn()) as c, c:
+        # Concurrent cold starts must not race on CREATE/ALTER statements.
+        c.execute("SELECT pg_advisory_xact_lock(?)", (184739201,))
         for statement in statements:
             c.execute(statement)
         # Idempotent additions for databases created by early hosted builds.

@@ -6,6 +6,7 @@ import urllib.parse
 import urllib.request
 
 from .providers import result as provider_result
+from .providers import guard
 
 TIMEOUT_SECONDS = 4
 MAX_RESPONSE_BYTES = 256 * 1024
@@ -35,8 +36,6 @@ def _circl(hash_value):
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return {"status": "completed", "detail": "No record for this SHA-256 in CIRCL hashlookup."}
-        if exc.code == 429:
-            return {"status": "failed", "detail": "CIRCL hashlookup rate limit reached."}
         raise
     if not isinstance(payload, dict) or payload.get("SHA-256", "").lower() != hash_value.lower():
         raise ValueError("Unexpected CIRCL hashlookup response")
@@ -70,7 +69,7 @@ def _malwarebazaar(hash_value):
     return {"status": "warning_found", "detail": detail}
 
 
-def lookup_sha256(hash_value, consent=False):
+def lookup_sha256(hash_value, consent=False, store=None):
     """Return provider statuses and evidence. Calls are impossible without literal True consent."""
     consent = consent is True
     cfg = configured()
@@ -82,14 +81,25 @@ def lookup_sha256(hash_value, consent=False):
         "circl_hashlookup": "Not run because external hash lookup consent is off." if not consent else "CIRCL lookup failed.",
         "malwarebazaar": "Not run because external hash lookup consent is off." if not consent else "MalwareBazaar is not configured.",
     }
-    if consent and len(hash_value) == 64:
+    cached_providers = []
+    attempted_providers = set()
+    if consent and len(hash_value) == 64 and all(c in '0123456789abcdef' for c in hash_value.lower()):
         for provider, call in (("circl_hashlookup", _circl), ("malwarebazaar", _malwarebazaar)):
             if provider == "malwarebazaar" and not cfg[provider]:
                 continue
             try:
-                result = call(hash_value)
+                result, cached = guard.run(provider, hash_value.lower(), lambda: call(hash_value), store)
+                if cached:
+                    cached_providers.append(provider)
+                else:
+                    attempted_providers.add(provider)
                 statuses[provider] = result["status"]
                 details[provider] = result["detail"]
+            except guard.LookupStopped as exc:
+                if exc.attempted:
+                    attempted_providers.add(provider)
+                statuses[provider] = exc.status
+                details[provider] = f"{provider} lookup did not complete ({exc.status})."
             except (TimeoutError, urllib.error.URLError) as exc:
                 if isinstance(exc, urllib.error.URLError) and "timed out" in str(exc.reason).lower():
                     statuses[provider] = "timed_out"
@@ -115,10 +125,9 @@ def lookup_sha256(hash_value, consent=False):
             "evidence": details["malwarebazaar"], "source": "MalwareBazaar",
         })
     ran = [e["name"] for e in engines if e["status"] in ("completed", "warning_found")]
-    summary = (
-        "Only this file's SHA-256 fingerprint was sent to the external provider(s); file contents were not uploaded. "
-        "A hash can still identify a known file. "
-    )
+    summary = ("Only this file's SHA-256 fingerprint was sent to the external provider(s); file contents were not uploaded. "
+               "A hash can still identify a known file. " if attempted_providers else
+               "No new external hash request was made. ")
     summary += ("Providers that completed: " + ", ".join(ran) + ".") if ran else (
         "No external hash lookup completed; local checks still ran."
     )
@@ -137,14 +146,15 @@ def lookup_sha256(hash_value, consent=False):
         )
         normalized.append(provider_result(
             provider, status, verdict=verdict, summary=details[provider],
-            data_sent="sha256_only" if consent and cfg.get(provider, False) else ("sha256_only" if consent and provider == "circl_hashlookup" else "none"),
+            data_sent="sha256_only" if provider in attempted_providers else "none",
+            cached=provider in cached_providers,
         ))
     return {
         "consented": consent,
-        "data_sent": "sha256_only" if consent else "none",
+        "data_sent": "sha256_only" if attempted_providers else "none",
         "configured": cfg,
         "ran": ran,
-        "cached": [],
+        "cached": cached_providers,
         "statuses": statuses,
         "details": details,
         "provider_results": normalized,

@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from analyzers.providers import metadefender
 
@@ -25,7 +25,7 @@ class MetaDefenderTests(unittest.TestCase):
 
     def test_completed_scan_and_failed_scan_are_distinct(self):
         with patch.dict(os.environ, {"METADEFENDER_API_KEY": "test-only"}):
-            for code, expected in ((0, "no_match"), (1, "match"), (2, "match"), (3, "unknown")):
+            for code, expected in ((0, "no_match"), (1, "match"), (2, "context"), (3, "unknown")):
                 with self.subTest(code=code), patch.object(metadefender, "_request", side_effect=[
                     {"data_id": "abcdefgh1234"}, {"scan_results": {
                         "progress_percentage": 100, "total_detected_avs": int(code == 1),
@@ -44,6 +44,44 @@ class MetaDefenderTests(unittest.TestCase):
             with patch.object(metadefender, "_request", return_value={"data_id": "../other"}) as request:
                 self.assertEqual(metadefender.scan_file(self.file.name, consent=True)["status"], "failed")
                 self.assertEqual(request.call_count, 1)
+
+    def test_file_cache_requires_consent_and_is_owner_scoped(self):
+        store = Mock()
+        store.get_provider_cache.return_value = {"status": "ok", "verdict": "no_match", "data_sent": "file"}
+        with patch.dict(os.environ, {"METADEFENDER_API_KEY": "test-only"}), \
+             patch.object(metadefender, "scan_file") as scan:
+            denied = metadefender.scan_file_cached(self.file.name, "a" * 64, "user1", consent=False, store=store)
+            self.assertEqual(denied["status"], "skipped_no_consent")
+            store.get_provider_cache.assert_not_called()
+            cached = metadefender.scan_file_cached(self.file.name, "a" * 64, "user1", consent=True, store=store)
+            first_key = store.get_provider_cache.call_args.args[-1]
+            metadefender.scan_file_cached(self.file.name, "a" * 64, "user2", consent=True, store=store)
+            self.assertNotEqual(first_key, store.get_provider_cache.call_args.args[-1])
+            self.assertTrue(cached["cached"])
+            self.assertEqual(cached["data_sent"], "none")
+            scan.assert_not_called()
+
+    def test_file_budget_and_failure_circuit(self):
+        store = Mock()
+        store.get_provider_cache.return_value = None
+        store.rate_limit_exceeded.side_effect = [False, False, True]
+        with patch.dict(os.environ, {"METADEFENDER_API_KEY": "test-only"}), \
+             patch.object(metadefender, "scan_file") as scan:
+            answer = metadefender.scan_file_cached(self.file.name, "b" * 64, "user", consent=True, store=store)
+            self.assertEqual(answer["status"], "quota_exhausted")
+            scan.assert_not_called()
+            store.rate_limit_exceeded.side_effect = [False, False, False]
+            scan.return_value = {"status": "timed_out"}
+            answer = metadefender.scan_file_cached(self.file.name, "b" * 64, "user", consent=True, store=store)
+            self.assertEqual(answer["status"], "timed_out")
+            self.assertEqual(store.put_provider_cache.call_args.args[1:3], ("circuit", "file"))
+
+    def test_poll_retries_transient_errors_only(self):
+        error = urllib.error.HTTPError("https://api.metadefender.com", 503, "unavailable", {}, None)
+        with patch.object(metadefender, "_request", side_effect=[error, {"ok": True}]) as request, \
+             patch.object(metadefender.time, "sleep"):
+            self.assertEqual(metadefender._poll_request(Mock(), 4), {"ok": True})
+            self.assertEqual(request.call_count, 2)
 
 
 if __name__ == "__main__":

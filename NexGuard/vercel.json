@@ -3,6 +3,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 60,
+      "includeFiles": "{Backend/feeds/hosted_snapshot.json,Backend/feeds/PHISHING_DATABASE_LICENSE.txt}",
       "excludeFiles": "{Backend/.env*,Backend/venv/**,Backend/uploads_tmp/**,Backend/test_*.py,Backend/test_files/**,Backend/*.db*,Backend/*.sqlite*,Backend/scripts/**,docs/**}"
     }
   },

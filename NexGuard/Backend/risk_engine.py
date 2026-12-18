@@ -19,7 +19,7 @@ SOURCE_LABELS = {
     "sensitive_permissions": "APK Permission Analyzer",
     "apk_risk": "APK Static Analyzer",
     "known_bad_url": "Threat Feed / Reputation",
-    "known_malware_hash": "MalwareBazaar Hash Reputation",
+    "known_malware_hash": "Malware Reputation",
     "suspicious_url": "URL Heuristic Analyzer",
 }
 

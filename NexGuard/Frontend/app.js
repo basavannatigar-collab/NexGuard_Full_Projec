@@ -655,6 +655,10 @@ function applyCapabilitiesUI() {
   const cloudFileConsent = Boolean(capabilities.hostedRuntime && capabilities.externalProviders?.metadefender?.configured);
   if ($('#fileCloudConsentRow')) $('#fileCloudConsentRow').hidden = !cloudFileConsent;
   if ($('#apkCloudConsentRow')) $('#apkCloudConsentRow').hidden = !cloudFileConsent;
+  for (const selector of ['#fileHashConsentRow', '#apkHashConsentRow']) {
+    const row = $(selector);
+    if (row) row.hidden = !fileScanOn || capabilities.externalLookupAvailable === false;
+  }
   const qrScanOn = confirmed && Boolean(capabilities.qrScan);
   const uploadsOff = !fileScanOn || !apkScanOn;
   const complaintsOff = !capabilities.complaintsSubmit;
@@ -722,6 +726,14 @@ function applyCapabilitiesUI() {
       : 'Binary file and APK uploads are disabled unless a confirmed local backend is active (0 MB in static/Vercel views).';
   }
   const extProviders = capabilities.externalProviders;
+  for (const selector of ['#urlExternalConsent', '#qrExternalConsent']) {
+    const control = $(selector);
+    if (control && capabilities.externalLookupAvailable === false) {
+      control.checked = false;
+      control.disabled = true;
+      control.parentElement.title = 'External lookups require durable backend storage for quotas.';
+    }
+  }
   if (extProviders) {
     const names = [];
     if (extProviders.safeBrowsing?.configured) names.push('Google Safe Browsing');
@@ -733,7 +745,9 @@ function applyCapabilitiesUI() {
     const localNote = extProviders.localBlocklist?.configured
       ? `Local threat feed loaded (${Number(extProviders.localBlocklist.count) || 0} entries).`
       : 'Local threat feed is not loaded.';
-    const providerText = `External lookups run only after you opt in. Configured providers: ${names.length ? names.join(', ') : 'None'}${unconfigured.length ? ` (not configured: ${unconfigured.join(', ')})` : ''}. ${localNote}`;
+    const providerText = capabilities.externalLookupAvailable === false
+      ? 'Only local URL checks are available until durable database storage is configured. Results are not saved on the server.'
+      : `External lookups run only after you opt in. Configured providers: ${names.length ? names.join(', ') : 'None'}${unconfigured.length ? ` (not configured: ${unconfigured.join(', ')})` : ''}. ${localNote}`;
     if ($('#urlProviderStatusHint')) $('#urlProviderStatusHint').textContent = providerText;
     if ($('#qrProviderStatusHint')) $('#qrProviderStatusHint').textContent = providerText;
   } else if (isStatic) {
@@ -949,12 +963,12 @@ async function serverCheck(o) {
   try {
     let data;
     if (o.kind === 'URL') data = await apiRequest('/api/scan/url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: o.url, allow_external_lookups: o.allowExternalLookups === true }) });
-    else { const fd = new FormData(); fd.append('file', o.file, o.file.name); fd.append('allow_external_lookups', o.allowExternalLookups === true ? 'true' : 'false'); fd.append('allow_file_sharing', o.allowFileSharing === true ? 'true' : 'false'); el.insertAdjacentHTML('beforeend', uploadProgressMarkup('Sending file securely')); const hosted = capabilities.hostedRuntime === true; data = await apiUpload(`/api/scan/${o.kind === 'APK' ? 'apk' : 'file'}`, hosted ? o.file : fd, value => updateUploadProgress(el, value), hosted ? { 'Content-Type': 'application/octet-stream', 'X-NexGuard-Filename': encodeURIComponent(o.file.name), 'X-NexGuard-File-Consent': o.allowFileSharing === true ? 'true' : 'false' } : {}); }
+    else { const fd = new FormData(); fd.append('file', o.file, o.file.name); fd.append('allow_external_lookups', o.allowExternalLookups === true ? 'true' : 'false'); fd.append('allow_file_sharing', o.allowFileSharing === true ? 'true' : 'false'); el.insertAdjacentHTML('beforeend', uploadProgressMarkup('Sending file securely')); const hosted = capabilities.hostedRuntime === true; data = await apiUpload(`/api/scan/${o.kind === 'APK' ? 'apk' : 'file'}`, hosted ? o.file : fd, value => updateUploadProgress(el, value), hosted ? { 'Content-Type': 'application/octet-stream', 'X-NexGuard-Filename': encodeURIComponent(o.file.name), 'X-NexGuard-File-Consent': o.allowFileSharing === true ? 'true' : 'false', 'X-NexGuard-Hash-Consent': o.allowExternalLookups === true ? 'true' : 'false' } : {}); }
     renderResult(o.kind, data);
     if (state.user) { try { await loadServerHistory(); } catch (err) { if (!err.network) toast(friendlyError(err)); } }
     else addHistory(o.name, o.histType, historyStatusForScan(data), data.risk_level, { externalConsented: data.external_lookups ? Boolean(data.external_lookups.consented) : null });
   } catch (err) { renderResultError(o.kind, friendlyError(err), err); }
-  finally { setBusyUI(false); if ($('#fileCloudConsent')) $('#fileCloudConsent').checked = false; if ($('#apkCloudConsent')) $('#apkCloudConsent').checked = false; }
+  finally { setBusyUI(false); for (const selector of ['#fileCloudConsent', '#apkCloudConsent', '#fileHashConsent', '#apkHashConsent', '#urlExternalConsent']) { const node = $(selector); if (node) node.checked = false; } }
 }
 window.addEventListener('nexguard:retry', e => $({ FILE: '#scanFileButton', URL: '#checkUrlButton', APK: '#analyzeApkButton', QR: '#scanQrImageButton' }[e.detail.kind])?.click());
 
@@ -969,7 +983,7 @@ $('#scanFileButton').addEventListener('click', () => {
   if (!validateSelectedFile(file, 'general')) return;
   const cloud = $('#fileCloudConsentRow') && !$('#fileCloudConsentRow').hidden;
   if (cloud && !$('#fileCloudConsent').checked) { toast('Confirm file sharing before using the hosted scanner.'); return; }
-  startCheck({ resultEl: $('#fileResult'), kind: 'FILE', file, name: file.name, size: file.size, histType: getExtension(file.name), allowExternalLookups: false, allowFileSharing: cloud && $('#fileCloudConsent').checked });
+  startCheck({ resultEl: $('#fileResult'), kind: 'FILE', file, name: file.name, size: file.size, histType: getExtension(file.name), allowExternalLookups: $('#fileHashConsent')?.checked === true, allowFileSharing: cloud && $('#fileCloudConsent').checked });
 });
 
 $('#checkUrlButton').addEventListener('click', () => {
@@ -984,7 +998,7 @@ $('#checkUrlButton').addEventListener('click', () => {
   try { parsed = new URL(value); } catch { toast('Enter a complete URL, for example https://example.com'); input.focus(); return; }
   if (!['http:', 'https:'].includes(parsed.protocol)) { toast('Only HTTP and HTTPS URLs are accepted.'); return; }
   // Never fetch or visit the URL from the frontend.
-  startCheck({ resultEl: $('#urlResult'), kind: 'URL', url: value, allowExternalLookups: false, name: parsed.hostname, size: 0, histType: 'URL' });
+  startCheck({ resultEl: $('#urlResult'), kind: 'URL', url: value, allowExternalLookups: $('#urlExternalConsent')?.checked === true, name: parsed.hostname, size: 0, histType: 'URL' });
 });
 
 $('#analyzeApkButton').addEventListener('click', () => {
@@ -993,7 +1007,7 @@ $('#analyzeApkButton').addEventListener('click', () => {
   if (!validateSelectedFile(file, 'apk')) return;
   const cloud = $('#apkCloudConsentRow') && !$('#apkCloudConsentRow').hidden;
   if (cloud && !$('#apkCloudConsent').checked) { toast('Confirm APK sharing before using the hosted scanner.'); return; }
-  startCheck({ resultEl: $('#apkResult'), kind: 'APK', file, name: file.name, size: file.size, histType: 'APK', allowExternalLookups: false, allowFileSharing: cloud && $('#apkCloudConsent').checked });
+  startCheck({ resultEl: $('#apkResult'), kind: 'APK', file, name: file.name, size: file.size, histType: 'APK', allowExternalLookups: $('#apkHashConsent')?.checked === true, allowFileSharing: cloud && $('#apkCloudConsent').checked });
 });
 
 /* ---- Result page for REAL backend answers. Not shown until the backend calls NexGuard.showResult(). ---- */
@@ -1174,6 +1188,7 @@ function renderResult(kind, d) {
   el.classList.remove('risk-low', 'risk-medium', 'risk-high', 'risk-critical', 'risk-undetermined');
   el.classList.add(`risk-${riskClass}`);
   el.innerHTML = `
+    ${d.history_saved === false ? '<div class="partial-banner">This result was not saved. External lookups require durable storage and are unavailable here.</div>' : ''}
     ${d.status === 'threat_detected' ? '<div class="threat-banner">Known threat found in our lists</div>' : ''}
     ${isPartial && d.status !== 'threat_detected' && d.status !== 'qr_non_url' ? `<div class="partial-banner"><strong>Partial scan result:</strong> ${escapeHTML(d.coverage?.summary || 'Not all checks completed')}. “No threat detected” does not mean “safe.”</div>` : ''}
     ${d.already_scanned ? `<div class="repeat-banner"><strong>Already checked before.</strong> This exact item was first checked on ${escapeHTML(new Date(d.scanned_at).toLocaleString())} and has been submitted ${Number(d.times_submitted) || 2} times. We are showing that result and did not scan it again. <span class="seen-chip">Seen before · ${Number(d.times_submitted) || 2} submissions</span></div>` : ''}

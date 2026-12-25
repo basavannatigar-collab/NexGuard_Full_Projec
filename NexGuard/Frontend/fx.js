@@ -34,31 +34,6 @@
     new IntersectionObserver(e => { if (e[0].isIntersecting) { if ($('#page-home').classList.contains('active')) heroVisual.start(); } else heroVisual.stop(); }).observe(h);
   }
 
-  function assistant() {                               // floating help chat (rule-based answers, no server needed)
-    const isStatic = window.NEXGUARD_CAPABILITIES?.mode === 'static_demo';
-    const KB = [
-      [/apk|android/i, isStatic ? 'APK uploads are disabled in static demo mode (0 MB). Run NexGuard locally via start_nexguard.bat for static .apk inspection.' : 'Yes. Choose a real .apk file (not .xapk, .apkm or .zip). It is never installed; only package details and requested permissions are read.'],
-      [/confirm|undetermined|inconclusive|unknown/i, '"Could not confirm" means no relevant detection check completed. Check the coverage panel for unavailable or skipped checks. Treat the item as untrusted.'],
-      [/score|risk|level|low|medium|high|critical/i, 'The score runs 0 to 100: LOW up to 30, MEDIUM 31 to 60, HIGH 61 to 80, CRITICAL above 80. It is a warning signal, not proof.'],
-      [/keep|store|saved|privacy|delete|upload/i, isStatic ? 'In static demo mode, no files, URLs, accounts, or complaints are uploaded to a server. Your draft tools stay in this browser.' : 'Uploaded files are scanned and then removed. Only scan metadata (name, SHA-256, verdict) stays in local SQLite so repeat checks are cached.'],
-      [/100|guarantee|safe|sure/i, 'No scan can prove something is 100% safe. A result shows only what our checks found, so keep your antivirus on.'],
-      [/how|work|check|engine|clam|yara/i, isStatic ? 'You are viewing static demo mode (uploads and live API scans disabled). Open ?preview for sample reports, draft scam reports locally, or run NexGuard locally via start_nexguard.bat.' : 'You submit a file, link, QR code, or APK. NexGuard runs available local static checks (structure, YARA rules, APK manifest) and optional opt-in URL or SHA-256 reputation checks, then reports per-check coverage and a LOW to CRITICAL risk level. Nothing is ever opened or run.']];
-    const chips = [['How does it work?', 'how does it work'], ['What is the risk score?', 'risk score'], ['Can I scan an APK?', 'apk'], ['Why "Could not confirm"?', 'could not confirm']];
-    const bot = document.createElement('button'); bot.className = 'fx-bot'; bot.type = 'button'; bot.setAttribute('aria-expanded', 'false');
-    bot.innerHTML = '<i aria-hidden="true">✦</i><span><b>NexGuard Assistant</b><small>Ask a question</small></span>';
-    const box = document.createElement('div'); box.className = 'fx-chat'; box.hidden = true; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'NexGuard Assistant');
-    box.innerHTML = '<div class="fx-ch-h"><span>NexGuard Assistant</span><button type="button" aria-label="Close">×</button></div><div class="fx-msgs" role="log" aria-live="polite"></div><div class="fx-q"></div><form class="fx-in"><input maxlength="200" placeholder="Type a question..." aria-label="Your question"><button>Send</button></form>';
-    document.body.append(box, bot);
-    const msgs = $('.fx-msgs', box), q = $('.fx-q', box), inp = $('input', box);
-    const say = (t, u) => { const m = document.createElement('div'); m.className = 'fx-m' + (u ? ' u' : ''); m.textContent = t; msgs.append(m); msgs.scrollTop = msgs.scrollHeight; return m; };
-    const ask = t => { say(t, true); const hit = KB.find(k => k[0].test(t)); setTimeout(() => say(hit ? hit[1] : 'I can help with how scans work, risk scores, APKs and results. Pick a question below, or use Contact support for anything else.'), 450); };
-    chips.forEach(([l, v]) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = l; b.onclick = () => ask(v); q.append(b); });
-    const toggle = on => { box.hidden = !on; bot.setAttribute('aria-expanded', on); if (on) { if (!msgs.children.length) say('Hi! I answer quick questions about NexGuard. This is a simple help bot, not a security verdict.'); inp.focus(); } };
-    bot.onclick = () => toggle(box.hidden); $('.fx-ch-h button', box).onclick = () => { toggle(false); bot.focus(); };
-    box.addEventListener('keydown', e => { if (e.key === 'Escape') { toggle(false); bot.focus(); } });
-    $('form', box).onsubmit = e => { e.preventDefault(); const t = inp.value.trim(); if (t) { inp.value = ''; ask(t); } };
-  }
-
   function liquidNavMover() { // Liquid-glass bar spring mover + pointer spotlight (VengeanceUI + React Bits pattern)
     const nav = $('#nav');
     if (!nav) return;
@@ -146,6 +121,6 @@
     requestAnimationFrame(() => syncMover(true));
   }
 
-  const start = () => { liquidNavMover(); carousel(); wire(); heroPause(); assistant(); subs.forEach(f => f()); };
+  const start = () => { liquidNavMover(); carousel(); wire(); heroPause(); subs.forEach(f => f()); };
   document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', start) : start();
 })();

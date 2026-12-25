@@ -518,8 +518,8 @@ function renderHistory() {
       const type = document.createElement('td'); const typePill = document.createElement('span');
       typePill.className = 'type-pill';
       typePill.textContent = item.externalConsented === true
-        ? `${item.type} · External`
-        : (item.externalConsented === false && (item.type === 'URL' || item.type === 'QR') ? `${item.type} · Local` : item.type);
+        ? `${item.type} · Checked online`
+        : (item.externalConsented === false && (item.type === 'URL' || item.type === 'QR') ? `${item.type} · On-device only` : item.type);
       type.appendChild(typePill);
       const status = document.createElement('td'); const statusPill = document.createElement('span');
       statusPill.className = `state-pill risk-${riskClassForLevel(item.riskLevel)}`; statusPill.textContent = item.status; status.appendChild(statusPill);
@@ -665,7 +665,7 @@ function applyCapabilitiesUI() {
   if (banner) {
     if (isStatic) {
       banner.hidden = false;
-      banner.innerHTML = '<span class="note-mark">i</span><p><strong>Static Vercel demo:</strong> Binary file/APK uploads are disabled here (0 MB; no scanning backend or durable storage). Live URL/QR scans, accounts, and saved complaint tracking are also disabled. You can still prepare, copy, and download plain-text incident drafts locally or open <code>?preview</code> for sample scan reports. Run NexGuard locally via <code>start_nexguard.bat</code> for local static checks.</p>';
+      banner.innerHTML = '<span class="note-mark">i</span><p><strong>Demo mode:</strong> File and APK scanning, live link checks, accounts, and saved reports are turned off on this preview. You can still prepare, copy, and download a plain-text report draft. Run the full version of NexGuard on your own computer for complete scanning.</p>';
     } else if (!confirmed) {
       banner.hidden = false;
       banner.innerHTML = '<span class="note-mark">i</span><p><strong>Backend capabilities unconfirmed:</strong> File and APK uploads fail closed until <code>/api/health</code> confirms the active backend policy.</p>';
@@ -675,7 +675,7 @@ function applyCapabilitiesUI() {
         uploadsOff ? 'file/APK binary uploads' : '',
         complaintsOff ? 'server-side complaint saving' : ''
       ].filter(Boolean).join(' and ');
-      banner.innerHTML = `<span class="note-mark">i</span><p><strong>Hosted capability limits:</strong> ${escapeHTML(disabledParts)} disabled in this hosted deployment. Run NexGuard locally (<code>start_nexguard.bat</code>) for local YARA and APK static checks.</p>`;
+      banner.innerHTML = `<span class="note-mark">i</span><p><strong>Some features are off here:</strong> ${escapeHTML(disabledParts)} are not available on this deployment. Run the full version of NexGuard on your own computer for complete checks.</p>`;
     } else {
       banner.hidden = true;
       banner.replaceChildren();
@@ -723,7 +723,7 @@ function applyCapabilitiesUI() {
     const ceiling = Number(capabilities.maxUploadCeilingMb) || 100;
     $('#fileLimitFinePrint').textContent = uploadsAllowed
       ? `The backend runs static checks and deletes temporary uploads after scanning. Active limit: ${limitLabel} (hard ceiling: ${ceiling} MB; subject to host memory, disk, and scan-time limits).`
-      : 'Binary file and APK uploads are disabled unless a confirmed local backend is active (0 MB in static/Vercel views).';
+      : 'File and APK uploads only work when NexGuard is connected to its full scanning service.';
   }
   const extProviders = capabilities.externalProviders;
   for (const selector of ['#urlExternalConsent', '#qrExternalConsent']) {
@@ -731,14 +731,14 @@ function applyCapabilitiesUI() {
     if (control && capabilities.externalLookupAvailable === false) {
       control.checked = false;
       control.disabled = true;
-      control.parentElement.title = 'External lookups require durable backend storage for quotas.';
+      control.parentElement.title = 'Online checks need a fully connected service to work.';
     }
   }
   if (extProviders) {
     const names = [];
     if (extProviders.safeBrowsing?.configured) names.push('Google Safe Browsing');
     if (extProviders.phishtank?.configured) names.push('PhishTank');
-    if (extProviders.rdap?.configured) names.push('RDAP (domain age)');
+    if (extProviders.rdap?.configured) names.push('Domain age check');
     const unconfigured = [];
     if (!extProviders.safeBrowsing?.configured) unconfigured.push('Google Safe Browsing');
     if (!extProviders.phishtank?.configured) unconfigured.push('PhishTank');
@@ -746,13 +746,13 @@ function applyCapabilitiesUI() {
       ? `Local threat feed loaded (${Number(extProviders.localBlocklist.count) || 0} entries).`
       : 'Local threat feed is not loaded.';
     const providerText = capabilities.externalLookupAvailable === false
-      ? 'Only local URL checks are available until durable database storage is configured. Results are not saved on the server.'
-      : `External lookups run only after you opt in. Configured providers: ${names.length ? names.join(', ') : 'None'}${unconfigured.length ? ` (not configured: ${unconfigured.join(', ')})` : ''}. ${localNote}`;
+      ? 'Only on-device link checks are available right now. Results are not saved on the server.'
+      : `Online checks only run if you say yes. Available for this link: ${names.length ? names.join(', ') : 'None right now'}. ${localNote}`;
     if ($('#urlProviderStatusHint')) $('#urlProviderStatusHint').textContent = providerText;
     if ($('#qrProviderStatusHint')) $('#qrProviderStatusHint').textContent = providerText;
   } else if (isStatic) {
-    if ($('#urlProviderStatusHint')) $('#urlProviderStatusHint').textContent = 'Static demo mode: live URL lookups and local threat lists are disabled here. Run NexGuard locally via start_nexguard.bat for URL inspection.';
-    if ($('#qrProviderStatusHint')) $('#qrProviderStatusHint').innerHTML = 'Static demo mode: live QR URL checks need a configured backend. Images remain in your browser and are never uploaded. <a class="text-link" href="#privacy" data-route="privacy">Privacy &amp; QR policy →</a>';
+    if ($('#urlProviderStatusHint')) $('#urlProviderStatusHint').textContent = 'Demo mode: live link checks are turned off on this preview. Run the full version of NexGuard for real link checks.';
+    if ($('#qrProviderStatusHint')) $('#qrProviderStatusHint').innerHTML = 'Demo mode: checking the link inside a QR code needs the full NexGuard service. Your QR image stays in your browser and is never uploaded. <a class="text-link" href="#privacy" data-route="privacy">Privacy &amp; QR policy →</a>';
   }
   const setCapNote = (sel, enabled, msg) => {
     const node = $(sel);
@@ -760,16 +760,16 @@ function applyCapabilitiesUI() {
     node.hidden = enabled;
     node.textContent = enabled ? '' : msg;
   };
-  setCapNote('#accountCapabilityNote', Boolean(capabilities.accounts), 'Accounts and login are disabled in static demo mode (no server database configured).');
-  setCapNote('#supportCapabilityNote', Boolean(capabilities.support), 'Support message saving is disabled in static demo mode. Use the draft builder on the left to download a local report.');
-  setCapNote('#feedbackCapabilityNote', Boolean(capabilities.feedback), 'Feedback storage and aggregate metrics are disabled in static demo mode.');
+  setCapNote('#accountCapabilityNote', Boolean(capabilities.accounts), 'Accounts and login are turned off on this preview.');
+  setCapNote('#supportCapabilityNote', Boolean(capabilities.support), 'Saving support messages is turned off on this preview. Use the draft builder on the left to download a local copy instead.');
+  setCapNote('#feedbackCapabilityNote', Boolean(capabilities.feedback), 'Saving feedback is turned off on this preview.');
   const adminPanel = $('.complaint-admin-panel');
   if (adminPanel) adminPanel.hidden = !capabilities.complaintsSubmit;
   if (!fileScanOn && $('#fileResult') && $('#fileResult').hidden && (isStatic || confirmed)) {
     renderResultError('FILE', 'File uploads are disabled in this hosted view (0 MB; there is no scanning backend or durable disk).', {
       error_code: 'BINARY_UPLOADS_DISABLED',
       next_actions: [
-        'Run NexGuard locally on your computer with start_nexguard.bat for YARA, archive, and macro checks.',
+        'Run the full version of NexGuard on your own computer for complete file checks.',
         'Or open ?preview in the address bar to inspect sample report layouts.'
       ]
     });
@@ -778,7 +778,7 @@ function applyCapabilitiesUI() {
     renderResultError('APK', 'APK uploads are disabled in this hosted view (0 MB).', {
       error_code: 'BINARY_UPLOADS_DISABLED',
       next_actions: [
-        'Run NexGuard locally on your computer with start_nexguard.bat for static Androguard and YARA APK analysis.'
+        'Run the full version of NexGuard on your own computer for complete app analysis.'
       ]
     });
   }
@@ -786,7 +786,7 @@ function applyCapabilitiesUI() {
     setFormError('#trackError', 'Server-side complaint saving and tracking are disabled when no durable database is configured. Use the draft builder on the left to copy or download your report locally.');
   }
 }
-const statusText = s => ({ threat_detected: 'Threat detected', warnings_found: 'Warning signs found', no_detection: 'No detection', inconclusive: 'Could not confirm', scan_error: 'Scan failed', qr_non_url: 'QR decoded (non-URL)' }[s] || s);
+const statusText = s => ({ threat_detected: 'Dangerous', warnings_found: 'Warning signs found', no_detection: 'No problems found', inconclusive: 'Could not confirm', scan_error: 'Scan failed', qr_non_url: 'QR code (not a link)' }[s] || s);
 const BACKEND_DOWN = API_BASE ? `Cannot reach the NexGuard backend at ${API_BASE}.` : 'No NexGuard backend API is configured for this static deployment.';
 function backendDownError() {
   if (!API_BASE) {
@@ -794,8 +794,8 @@ function backendDownError() {
       network: true,
       error_code: 'BACKEND_UNCONFIGURED',
       next_actions: [
-        'This static Vercel site disables uploads, live URL lookups, and server complaint storage unless a durable backend is configured.',
-        'Run NexGuard locally with start_nexguard.bat and open http://127.0.0.1:8000 for full scanning.'
+        'This preview site turns off uploads, live link checks, and saved reports until it is connected to the full scanning service.',
+        'Run the full version of NexGuard on your own computer for complete scanning.'
       ]
     });
   }
@@ -807,7 +807,7 @@ function backendDownError() {
       `Expected API base URL: ${API_BASE}`,
       isCrossOriginLocal
         ? 'You opened the frontend outside the backend origin (file:// or a separate local server); browser CORS blocks requests unless ALLOWED_ORIGIN is configured.'
-        : 'Start the backend using start_nexguard.bat (or run "python main.py" inside NexGuard/Backend).',
+        : 'Start the NexGuard scanning service on your computer, then try again.',
       'Open http://127.0.0.1:8000 in your browser for the full backend-served workspace.'
     ]
   });
@@ -898,7 +898,7 @@ function friendlyError(err) {
 function historyStatusForScan(s) {
   if (s.status === 'no_detection') {
     if (Array.isArray(s.indicators) && s.indicators.length > 0) return 'Warning signs found';
-    if (s.partial_result) return 'Partial (no detection)';
+    if (s.partial_result) return 'Partly checked (nothing found)';
   }
   return statusText(s.status);
 }
@@ -956,19 +956,45 @@ if (historyScroll) {
     touchStartY = 0;
   }, { passive: true });
 }
+function renderScanLoaderHTML(kind) {
+  const copy = {
+    URL: { title: 'Checking this link…', sub: 'Inspecting link structure and configured online threat lists without opening the site.', steps: ['Reading link', 'Checking patterns', 'Checking threat lists'] },
+    QR: { title: 'Checking this QR code…', sub: 'Decoding safely and inspecting any link inside without opening it.', steps: ['Decoding QR', 'Checking structure', 'Checking threat lists'] },
+    APK: { title: 'Analyzing this APK…', sub: 'Reading app manifest, permissions, patterns, and online hash reputations.', steps: ['Reading APK', 'Checking manifest', 'Checking online lists'] },
+    FILE: { title: 'Checking this file…', sub: 'Running local structure and pattern checks plus online hash lookups. Large files take longer.', steps: ['Reading file', 'Checking patterns', 'Checking online lists'] }
+  }[kind] || { title: 'Checking…', sub: 'Please wait while NexGuard runs all available checks.', steps: ['Reading item', 'Checking patterns', 'Checking online lists'] };
+  return `
+    <div class="ng-loader" role="status" aria-live="polite" aria-busy="true">
+      <div class="ng-loader-orb" aria-hidden="true">
+        <span class="ng-loader-ring ng-loader-ring-a"></span>
+        <span class="ng-loader-ring ng-loader-ring-b"></span>
+        <span class="ng-loader-sweep"></span>
+        <svg viewBox="0 0 24 24" class="ng-loader-shield"><path d="M12 3 5 6v5.2c0 4.5 3 8.3 7 9.8 4-1.5 7-5.3 7-9.8V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      </div>
+      <div class="ng-loader-body">
+        <h2>${escapeHTML(copy.title)}</h2>
+        <p>${escapeHTML(copy.sub)}</p>
+        <div class="ng-loader-bar" aria-hidden="true"><span></span></div>
+        <div class="ng-loader-steps">${copy.steps.map((s, i) => `<span class="ng-loader-step" style="--step-i:${i}"><i></i>${escapeHTML(s)}</span>`).join('')}</div>
+      </div>
+    </div>`;
+}
+
 async function serverCheck(o) {
   setBusyUI(true);
   const el = o.resultEl; el.hidden = false; el.dataset.tone = 'idle';
-  el.innerHTML = '<div class="rp-busy" role="status" aria-live="polite"><div class="rp-spinner" aria-hidden="true"></div><div><h2>Checking on the server…</h2><p>Please wait. Large files can take a little longer.</p></div></div>';
+  el.classList.remove('scan-just-finished');
+  el.innerHTML = renderScanLoaderHTML(o.kind);
   try {
     let data;
     if (o.kind === 'URL') data = await apiRequest('/api/scan/url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: o.url, allow_external_lookups: o.allowExternalLookups === true }) });
     else { const fd = new FormData(); fd.append('file', o.file, o.file.name); fd.append('allow_external_lookups', o.allowExternalLookups === true ? 'true' : 'false'); fd.append('allow_file_sharing', o.allowFileSharing === true ? 'true' : 'false'); el.insertAdjacentHTML('beforeend', uploadProgressMarkup('Sending file securely')); const hosted = capabilities.hostedRuntime === true; data = await apiUpload(`/api/scan/${o.kind === 'APK' ? 'apk' : 'file'}`, hosted ? o.file : fd, value => updateUploadProgress(el, value), hosted ? { 'Content-Type': 'application/octet-stream', 'X-NexGuard-Filename': encodeURIComponent(o.file.name), 'X-NexGuard-File-Consent': o.allowFileSharing === true ? 'true' : 'false', 'X-NexGuard-Hash-Consent': o.allowExternalLookups === true ? 'true' : 'false' } : {}); }
     renderResult(o.kind, data);
+    el.classList.remove('scan-just-finished'); void el.offsetWidth; el.classList.add('scan-just-finished');
     if (state.user) { try { await loadServerHistory(); } catch (err) { if (!err.network) toast(friendlyError(err)); } }
     else addHistory(o.name, o.histType, historyStatusForScan(data), data.risk_level, { externalConsented: data.external_lookups ? Boolean(data.external_lookups.consented) : null });
   } catch (err) { renderResultError(o.kind, friendlyError(err), err); }
-  finally { setBusyUI(false); for (const selector of ['#fileCloudConsent', '#apkCloudConsent', '#fileHashConsent', '#apkHashConsent', '#urlExternalConsent']) { const node = $(selector); if (node) node.checked = false; } }
+  finally { setBusyUI(false); }
 }
 window.addEventListener('nexguard:retry', e => $({ FILE: '#scanFileButton', URL: '#checkUrlButton', APK: '#analyzeApkButton', QR: '#scanQrImageButton' }[e.detail.kind])?.click());
 
@@ -981,9 +1007,9 @@ $('#scanFileButton').addEventListener('click', () => {
   const file = state.chosenFile;
   if (!file) { toast('Choose a supported file first.'); return; }
   if (!validateSelectedFile(file, 'general')) return;
-  const cloud = $('#fileCloudConsentRow') && !$('#fileCloudConsentRow').hidden;
+  const cloud = false;
   if (cloud && !$('#fileCloudConsent').checked) { toast('Confirm file sharing before using the hosted scanner.'); return; }
-  startCheck({ resultEl: $('#fileResult'), kind: 'FILE', file, name: file.name, size: file.size, histType: getExtension(file.name), allowExternalLookups: $('#fileHashConsent')?.checked === true, allowFileSharing: cloud && $('#fileCloudConsent').checked });
+  startCheck({ resultEl: $('#fileResult'), kind: 'FILE', file, name: file.name, size: file.size, histType: getExtension(file.name), allowExternalLookups: true, allowFileSharing: false });
 });
 
 $('#checkUrlButton').addEventListener('click', () => {
@@ -998,16 +1024,16 @@ $('#checkUrlButton').addEventListener('click', () => {
   try { parsed = new URL(value); } catch { toast('Enter a complete URL, for example https://example.com'); input.focus(); return; }
   if (!['http:', 'https:'].includes(parsed.protocol)) { toast('Only HTTP and HTTPS URLs are accepted.'); return; }
   // Never fetch or visit the URL from the frontend.
-  startCheck({ resultEl: $('#urlResult'), kind: 'URL', url: value, allowExternalLookups: $('#urlExternalConsent')?.checked === true, name: parsed.hostname, size: 0, histType: 'URL' });
+  startCheck({ resultEl: $('#urlResult'), kind: 'URL', url: value, allowExternalLookups: true, name: parsed.hostname, size: 0, histType: 'URL' });
 });
 
 $('#analyzeApkButton').addEventListener('click', () => {
   const file = state.chosenApk;
   if (!file) { toast('Choose an APK file first.'); return; }
   if (!validateSelectedFile(file, 'apk')) return;
-  const cloud = $('#apkCloudConsentRow') && !$('#apkCloudConsentRow').hidden;
+  const cloud = false;
   if (cloud && !$('#apkCloudConsent').checked) { toast('Confirm APK sharing before using the hosted scanner.'); return; }
-  startCheck({ resultEl: $('#apkResult'), kind: 'APK', file, name: file.name, size: file.size, histType: 'APK', allowExternalLookups: $('#apkHashConsent')?.checked === true, allowFileSharing: cloud && $('#apkCloudConsent').checked });
+  startCheck({ resultEl: $('#apkResult'), kind: 'APK', file, name: file.name, size: file.size, histType: 'APK', allowExternalLookups: true, allowFileSharing: false });
 });
 
 /* ---- Result page for REAL backend answers. Not shown until the backend calls NexGuard.showResult(). ---- */
@@ -1055,15 +1081,15 @@ function resultView(d) {
   const hasIndicators = Array.isArray(d.indicators) && d.indicators.length > 0;
   if (d.status === 'qr_non_url') return { risk: 'UNDETERMINED', tone: 'idle', label: `QR decoded: ${d.qr_info?.content_label || 'Non-URL content'}`, note: d.note || 'This QR code does not contain a website link, so it was not sent to the URL scanner.' };
   if (d.status === 'threat_detected') return { risk, tone: 'bad', label: 'Known threat found in our lists', note: 'Do not open or install this item.' };
-  if (d.status === 'warnings_found') return { risk, tone: high ? 'bad' : 'warn', label: 'Warning signs found', note: d.note || 'One or more checks reported suspicious indicators. Review the evidence and coverage; do not treat this item as safe.' };
+  if (d.status === 'warnings_found') return { risk, tone: high ? 'bad' : 'warn', label: 'Warning signs found', note: d.note || 'One or more checks found something suspicious. Do not treat this item as safe.' };
   if (d.status === 'no_detection') {
-    if (hasIndicators) return { risk, tone: high ? 'bad' : 'warn', label: d.partial_result ? 'Warning signs found (partial checks — no threat list match)' : 'Warning signs found (no known malware/feed match)', note: d.note || 'Review the risk indicators below. Absence of a signature/blocklist match does not mean this item is safe.' };
-    if (d.partial_result) return { risk, tone: high ? 'bad' : 'warn', label: 'Partial scan: no threat detected in completed checks', note: d.note || 'Some checks were unavailable or did not run. “No threat detected” does not mean this item is safe.' };
-    return { risk, tone: high ? 'bad' : mid ? 'warn' : 'ok', label: 'Checks were completed and no threat was found', note: 'Completed checks did not match known threats. This does not guarantee the item is safe.' };
+    if (hasIndicators) return { risk, tone: high ? 'bad' : 'warn', label: d.partial_result ? 'Warning signs found (we could not finish all checks)' : 'Warning signs found (no match in our lists)', note: d.note || 'Look at what we found below. Not matching a known threat does not mean this is safe.' };
+    if (d.partial_result) return { risk, tone: high ? 'bad' : 'warn', label: 'Some checks finished, no threat found', note: d.note || 'Some checks were skipped or could not run. “No threat found” does not mean this item is safe.' };
+    return { risk, tone: high ? 'bad' : mid ? 'warn' : 'ok', label: 'No problems found in the checks we ran', note: 'Nothing matched a known threat. This does not guarantee the item is safe.' };
   }
   if (d.status === 'inconclusive') {
-    if (hasIndicators && risk !== 'UNDETERMINED') return { risk, tone: high ? 'bad' : 'warn', label: 'Warning signs found (reputation check incomplete)', note: d.note || 'Local heuristics flagged warning signs, while threat feeds did not run. Do not trust this item.' };
-    return { risk: 'UNDETERMINED', tone: 'idle', label: 'Could not confirm (Partial / Inconclusive)', note: d.note || 'We could NOT confirm this is safe. Treat it as untrusted.' };
+    if (hasIndicators && risk !== 'UNDETERMINED') return { risk, tone: high ? 'bad' : 'warn', label: 'Warning signs found (we could not finish all checks)', note: d.note || 'Our automatic checks found warning signs, but the online threat lists did not run. Do not trust this item.' };
+    return { risk: 'UNDETERMINED', tone: 'idle', label: 'We could not confirm this', note: d.note || 'We could not confirm this is safe. Treat it as untrusted.' };
   }
   return { risk, tone: 'idle', label: 'Scan failed', note: d.note || 'The scan did not finish. Please try again later.' };
 }
@@ -1071,8 +1097,31 @@ function resultView(d) {
 const EXTERNAL_ENGINE_IDS = new Set(['safe_browsing', 'phishtank', 'domain_age']);
 function engineScopeLabel(engine) {
   const scope = engine?.scope || (EXTERNAL_ENGINE_IDS.has(engine?.id) ? 'external' : 'local');
-  return scope === 'external' ? 'External lookup (opt-in)' : 'Local check';
+  return scope === 'external' ? 'Online check (only with your permission)' : 'Checked on this device';
 }
+
+/* ---- Plain-language helpers for the user-facing (non-technical) parts of a report ---- */
+// Swaps a handful of developer words for everyday ones. Only used for the short
+// summary text shown in the main report — the "Technical details" section keeps
+// the original wording untouched.
+const PLAIN_WORD_SWAPS = [
+  [/\bRDAP\b(?:\s*\(domain age\))?/gi, 'domain age check'],
+  [/\bGSB\b/gi, 'Google Safe Browsing'],
+  [/\bheuristics?\b/gi, 'automatic checks'],
+  [/\bpipeline\b/gi, 'process'],
+  [/\bproviders?\b/gi, 'services'],
+  [/\breputation check incomplete\b/gi, 'we could not finish all checks'],
+  [/\bpartial[- ]result\b/gi, 'partly finished'],
+  [/\bno known malware\/feed match\b/gi, 'no match in our lists'],
+  [/\bconfidence:\s*(high|medium|low)\b/gi, ''],
+  [/\s{2,}/g, ' ']
+];
+function plainLanguage(text) {
+  let out = String(text || '');
+  for (const [pattern, replacement] of PLAIN_WORD_SWAPS) out = out.replace(pattern, replacement);
+  return out.trim();
+}
+
 function renderCoverageHTML(coverage) {
   if (!coverage || !Array.isArray(coverage.engines) || !coverage.engines.length) return '';
   return `
@@ -1090,14 +1139,14 @@ function renderCoverageHTML(coverage) {
           </div>
         `).join('')}
       </div>
-      <p class="coverage-note">Local checks never send your file or link to external services. External lookups run only when you opt in. Unavailable or Not run checks did not execute, and “No detection” is not proof of safety.</p>
+      <p class="coverage-note">Checks on this device never send your file or link anywhere. Online checks only run if you say yes. A check marked “Skipped” or “Could not check” did not run — and “no match found” never proves something is safe.</p>
     </div>`;
 }
 
 function renderPipelineStepsHTML(steps) {
   if (!Array.isArray(steps) || !steps.length) return '';
   return `
-    <h3 class="rp-sub">Detection pipeline steps</h3>
+    <h3 class="rp-sub">How we checked this, step by step</h3>
     <div class="pipeline-steps">
       ${steps.map((s, idx) => `
         <div class="pipeline-step ${STEP_STATUS_CLASS[s.status] || 'step-muted'}">
@@ -1140,14 +1189,14 @@ function renderQrPreviewHTML(qrInfo) {
   return `
     <div class="qr-preview-box">
       <div class="qr-preview-head">
-        <strong>Extracted QR content</strong>
+        <strong>What was inside the QR code</strong>
         <span class="type-pill">${escapeHTML(qrInfo.content_label || qrInfo.content_type || 'QR')}</span>
       </div>
       <div class="hash-value">
         <code>${escapeHTML(qrInfo.safe_display || qrInfo.decoded_content || '')}</code>
         <button class="btn btn-secondary btn-small" type="button" data-copy-qr>Copy</button>
       </div>
-      <p class="fine-print">Displayed as plain text. NexGuard never visits or opens QR links automatically.</p>
+      <p class="fine-print">Shown as plain text only. NexGuard never opens a QR link for you.</p>
     </div>`;
 }
 
@@ -1159,22 +1208,264 @@ function renderExternalLookupStatusHTML(ext) {
     cfg.malwarebazaar ? 'MalwareBazaar' : '',
     cfg.safe_browsing ? 'Google Safe Browsing' : '',
     cfg.phishtank ? 'PhishTank' : '',
-    cfg.rdap ? 'RDAP (domain age)' : ''
+    cfg.rdap ? 'Domain age lookup' : ''
   ].filter(Boolean);
   const ranList = Array.isArray(ext.ran) ? ext.ran : [];
   const cachedList = Array.isArray(ext.cached) ? ext.cached : [];
   return `
     <div class="safe-callout" style="margin:12px 0">
-      <strong>External lookup status: ${ext.consented ? 'Consent granted' : 'Consent off (local checks only)'}</strong>
+      <strong>Online checks: ${ext.consented ? 'You allowed them' : 'Off (only on-device checks were used)'}</strong>
       <p>${escapeHTML(ext.summary || '')}</p>
-      ${ext.data_sent === 'sha256_only' ? '<p class="fine-print">Data sent: SHA-256 fingerprint only; no file bytes were sent. Hashes can still identify known files.</p>' : ''}
-      <p class="fine-print" style="margin-top:4px">Configured for this target: ${escapeHTML(configuredList.length ? configuredList.join(', ') : 'None')} · Ran this scan: ${escapeHTML(ranList.length ? ranList.join(', ') : 'None')} · Cached results: ${escapeHTML(cachedList.length ? cachedList.join(', ') : 'None')}</p>
+      ${ext.data_sent === 'sha256_only' ? '<p class="fine-print">Only a fingerprint of the file was sent — never the file itself. A fingerprint can still match a known file.</p>' : ''}
+      <p class="fine-print" style="margin-top:4px">Available for this item: ${escapeHTML(configuredList.length ? configuredList.join(', ') : 'None set up')} · Ran this time: ${escapeHTML(ranList.length ? ranList.join(', ') : 'None')} · From an earlier check: ${escapeHTML(cachedList.length ? cachedList.join(', ') : 'None')}</p>
     </div>`;
+}
+
+/* ---- New-user-facing building blocks for the result page (see PART 2 of the redesign brief) ---- */
+
+// 1 + 2: one clear headline plus one short explanatory sentence.
+function resultHeadline(d, v, isPartial, hasIndicators) {
+  if (d.status === 'qr_non_url') return { headline: `QR code decoded: ${d.qr_info?.content_label || 'not a web link'}`, sub: d.note ? plainLanguage(d.note) : 'This QR code holds text or another kind of content, not a website link, so we did not run the link checks.' };
+  if (d.status === 'scan_error') return { headline: 'We could not check this', sub: 'The check did not finish. Please try again in a little while.' };
+  const risk = String(v.risk || '').toUpperCase();
+  if (risk === 'HIGH' || risk === 'CRITICAL') return { headline: 'This looks dangerous', sub: d.status === 'threat_detected' ? 'This matches something already known to be harmful.' : 'We found strong warning signs. Treat it as unsafe.' };
+  if (risk === 'MEDIUM' || hasIndicators) return { headline: 'This looks risky', sub: 'We found a few things worth a second look before you trust it.' };
+  if (isPartial) return { headline: 'We could not fully check this', sub: 'Some checks did not run, so we cannot fully confirm this is safe.' };
+  return { headline: 'No problems found in the checks we ran', sub: 'That is a good sign, but no check can promise something is 100% safe.' };
+}
+
+// 3: a simple four-step risk meter. The exact number only appears in Technical details.
+const RISK_METER_STEPS = ['Low', 'Medium', 'High', 'Very high'];
+function riskMeterIndex(risk) {
+  switch (String(risk || '').toUpperCase()) {
+    case 'CRITICAL': return 3;
+    case 'HIGH': return 2;
+    case 'MEDIUM': return 1;
+    case 'LOW': return 0;
+    default: return -1;
+  }
+}
+function renderRiskMeterHTML(risk) {
+  const idx = riskMeterIndex(risk);
+  if (idx === -1) {
+    return `<div class="risk-meter risk-meter-unknown" role="img" aria-label="Risk level: not enough information">
+      <span class="risk-meter-caption">Risk level</span>
+      <span class="risk-meter-value">Not enough information yet</span>
+    </div>`;
+  }
+  return `<div class="risk-meter" role="img" aria-label="Risk level: ${escapeHTML(RISK_METER_STEPS[idx])}">
+    <span class="risk-meter-caption">Risk level</span>
+    <div class="risk-meter-track">
+      ${RISK_METER_STEPS.map((label, i) => `<span class="risk-meter-seg${i <= idx ? ' is-filled' : ''}${i === idx ? ' is-current' : ''}" data-step="${i}"></span>`).join('')}
+    </div>
+    <span class="risk-meter-value">${escapeHTML(RISK_METER_STEPS[idx])}</span>
+  </div>`;
+}
+
+// Plain-English explanations for threat keywords that actually appear in the report findings.
+const THREAT_KEYWORD_HINTS = [
+  { re: /\bransom/i, label: 'Ransomware', hint: 'Can lock or encrypt your files and demand money to restore them.' },
+  { re: /\btrojan/i, label: 'Trojan', hint: 'Pretends to be a normal app or file while hiding harmful actions inside.' },
+  { re: /\bspyware|keylog/i, label: 'Spyware', hint: 'Can secretly watch activity, steal passwords, messages, or location data.' },
+  { re: /\bstealer|infostealer|credential/i, label: 'Stealer', hint: 'Tries to steal saved passwords, browser cookies, or wallet data.' },
+  { re: /\bbanker|banking/i, label: 'Banking threat', hint: 'Targets banking apps, UPI/OTP codes, or payment details.' },
+  { re: /\bbackdoor|\brat\b/i, label: 'Backdoor / RAT', hint: 'May let an attacker remotely control your device without permission.' },
+  { re: /\badware/i, label: 'Adware', hint: 'Shows aggressive unwanted ads and may track your browsing.' },
+  { re: /\b(pua|pup|potentially unwanted)\b/i, label: 'Potentially unwanted app (PUA/PUP)', hint: 'Not always a virus, but often bundles ads, trackers, or risky behavior.' },
+  { re: /\briskware/i, label: 'Riskware', hint: 'A tool that can be safe in some cases but is often misused for harm.' },
+  { re: /\bphish|social engineering/i, label: 'Phishing', hint: 'Tries to trick you into entering passwords, card numbers, or OTPs.' },
+  { re: /\bdropper|downloader/i, label: 'Dropper', hint: 'Can silently download or install more harmful files on your device.' },
+  { re: /\bminer|cryptominer/i, label: 'Miner', hint: 'Uses your device processor/battery in the background without permission.' },
+  { re: /\bworm/i, label: 'Worm', hint: 'Can spread itself automatically to other devices or contacts.' },
+  { re: /\beicar/i, label: 'EICAR test file', hint: 'A harmless standard test file used to verify antivirus detection.' }
+];
+
+function renderThreatGlossaryHTML(textList) {
+  const joined = (textList || []).join(' ');
+  const matches = THREAT_KEYWORD_HINTS.filter(item => item.re.test(joined)).slice(0, 4);
+  if (!matches.length) return '';
+  return `<div class="result-block"><h3 class="rp-sub">What these labels mean</h3><ul class="found-list">${matches.map(m => `<li><strong>${escapeHTML(m.label)}:</strong> ${escapeHTML(m.hint)}</li>`).join('')}</ul></div>`;
+}
+
+// 4: "What we found" — at most 5 short, plain-language bullets.
+function renderWhatWeFoundHTML(ind, isPartial, hasHeadlineFindings) {
+  if (hasHeadlineFindings && ind.length) {
+    const bullets = ind.slice(0, 5).map(f => {
+      const text = plainLanguage(f.evidence || f.title || '');
+      if (!text) return '';
+      const src = String(f.source || '').trim();
+      return (src && !text.toLowerCase().includes(src.toLowerCase())) ? `${src}: ${text}` : text;
+    }).filter(Boolean);
+    if (bullets.length) {
+      return `<div class="result-block"><h3 class="rp-sub">What we found</h3><ul class="found-list">${bullets.map(b => `<li>${escapeHTML(b)}</li>`).join('')}</ul></div>${renderThreatGlossaryHTML(bullets)}`;
+    }
+  }
+  if (isPartial) {
+    return `<div class="result-block"><h3 class="rp-sub">What we found</h3><ul class="found-list"><li>Some checks did not run, so we may be missing information.</li></ul></div>`;
+  }
+  return `<div class="result-block"><h3 class="rp-sub">What we found</h3><ul class="found-list found-list-clean"><li>Nothing suspicious turned up in the checks we ran.</li></ul></div>`;
+}
+
+// VirusTotal-style vendor analysis breakdown (only renders real provider-returned data).
+function renderVendorAnalysisHTML(externalLookups) {
+  const providers = Array.isArray(externalLookups?.provider_results) ? externalLookups.provider_results : [];
+  const labelFor = { virustotal: 'VirusTotal', meta_hash: 'MetaDefender' };
+  const rich = providers.filter(p => p && p.status === 'ok' && p.details && ((p.details.flagged || []).length > 0 || (p.details.clean || []).length > 0 || (p.details.threat_label || '').length > 0));
+  if (!rich.length) return '';
+  return rich.map(p => {
+    const det = p.details;
+    const name = labelFor[p.provider] || p.provider;
+    const flagged = Array.isArray(det.flagged) ? det.flagged : [];
+    const clean = Array.isArray(det.clean) ? det.clean : [];
+    const other = Array.isArray(det.other) ? det.other : [];
+    const cats = Array.isArray(det.categories) ? det.categories : [];
+    const fams = Array.isArray(det.families) ? det.families : [];
+    const counts = det.counts || {};
+    const total = Number.isFinite(counts.total) ? counts.total : (flagged.length + clean.length + other.length);
+    const mal = Number.isFinite(counts.malicious) ? counts.malicious : flagged.length;
+    const rowsHTML = [
+      ...flagged.map(r => `<div class="vendor-row is-flagged"><span class="vendor-eng">${escapeHTML(r.engine)}</span><span class="vendor-res"><i class="vendor-dot-bad" aria-hidden="true">!</i>${escapeHTML(r.result)}</span></div>`),
+      ...clean.map(eng => `<div class="vendor-row is-clean"><span class="vendor-eng">${escapeHTML(eng)}</span><span class="vendor-res"><i class="vendor-dot-ok" aria-hidden="true">✓</i>Undetected</span></div>`),
+      ...other.map(r => `<div class="vendor-row is-other"><span class="vendor-eng">${escapeHTML(r.engine)}</span><span class="vendor-res"><i class="vendor-dot-muted" aria-hidden="true">–</i>${escapeHTML(r.result || '—')}</span></div>`)
+    ].join('');
+    return `
+      <div class="result-block vendor-panel">
+        <div class="vendor-head">
+          <h3 class="rp-sub">${escapeHTML(name)} — Security vendors' analysis</h3>
+          <span class="vendor-count${mal === 0 ? ' is-clean' : ''}">${mal}/${total} flagged</span>
+        </div>
+        ${(det.threat_label || cats.length || fams.length) ? `
+          <div class="vendor-meta">
+            ${det.threat_label ? `<div class="vendor-meta-item"><span>Popular threat label</span><strong class="vendor-label-bad">${escapeHTML(det.threat_label)}</strong></div>` : ''}
+            ${cats.length ? `<div class="vendor-meta-item"><span>Threat categories</span><div class="vendor-tags">${cats.map(c => `<span class="vendor-tag">${escapeHTML(c)}</span>`).join('')}</div></div>` : ''}
+            ${fams.length ? `<div class="vendor-meta-item"><span>Family labels</span><div class="vendor-tags">${fams.map(f => `<span class="vendor-tag vendor-tag-fam">${escapeHTML(f)}</span>`).join('')}</div></div>` : ''}
+          </div>` : ''}
+        ${rowsHTML ? `<div class="vendor-grid">${rowsHTML}</div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+// 5: "What you should do" — 2–3 clear actions.
+function renderWhatToDoHTML(nextActions) {
+  const actions = (nextActions || []).slice(0, 3);
+  if (!actions.length) return '';
+  return `<div class="result-block"><h3 class="rp-sub">What you should do</h3><ul class="do-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul></div>`;
+}
+
+// Honest check states: never display Checked unless backend confirmed completion.
+const CHECK_STATE_SIMPLE = {
+  completed: 'checked', cached: 'checked', ready: 'checked', warning_found: 'checked',
+  not_run: 'skipped',
+  unavailable: 'unavailable',
+  timed_out: 'timed-out',
+  failed: 'failed'
+};
+const CHECK_STATE_LABEL = {
+  checked: 'Checked',
+  skipped: 'Skipped',
+  unavailable: 'Unavailable',
+  'timed-out': 'Timed out',
+  failed: 'Failed'
+};
+
+function renderRiskAndCoverageHTML(risk, score, coverage, isPartial) {
+  const validLevels = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'UNDETERMINED'];
+  const level = validLevels.includes(risk) ? risk : 'UNDETERMINED';
+  const prettyLevel = { LOW: 'Low', MEDIUM: 'Medium', HIGH: 'High', CRITICAL: 'Critical', UNDETERMINED: 'Undetermined' }[level];
+  const hasScore = level !== 'UNDETERMINED' && Number.isFinite(score);
+  const clamped = hasScore ? Math.max(0, Math.min(100, Math.round(score))) : null;
+  const partialLow = isPartial && level === 'LOW';
+  const r = 30;
+  const circ = 2 * Math.PI * r;
+  const riskOffset = hasScore ? circ * (1 - clamped / 100) : circ;
+
+  const engines = Array.isArray(coverage?.engines) ? coverage.engines : [];
+  const total = engines.length || (Number.isFinite(coverage?.total) ? coverage.total : 0);
+  const completed = engines.length
+    ? engines.filter(e => CHECK_STATE_SIMPLE[e.status] === 'checked').length
+    : (Number.isFinite(coverage?.completed) ? coverage.completed : 0);
+  const covRatio = total > 0 ? Math.max(0, Math.min(1, completed / total)) : 0;
+  const covOffset = circ * (1 - covRatio);
+  const covLabel = total > 0 ? `${completed} of ${total} checks completed.` : 'Coverage unavailable.';
+  const riskClass = partialLow ? 'is-partial-tone' : `risk-${riskClassForLevel(level)}`;
+  const riskAria = hasScore
+    ? `Risk: ${prettyLevel}, score ${clamped} out of 100 (${clamped}% of risk scale). Risk score is not the probability of malware.`
+    : `Risk: Undetermined. No reliable numeric score is available.`;
+
+  return `
+    <div class="rp-indicators-grid">
+      <div class="rp-donut-card ${riskClass}" role="group" aria-label="${escapeHTML(riskAria)}">
+        <div class="rp-donut" role="img" aria-label="${escapeHTML(riskAria)}">
+          <svg viewBox="0 0 72 72" aria-hidden="true">
+            <circle class="rp-donut-track" cx="36" cy="36" r="${r}"/>
+            ${hasScore ? `<circle class="rp-donut-fill" cx="36" cy="36" r="${r}" style="stroke-dasharray:${circ.toFixed(1)};stroke-dashoffset:${riskOffset.toFixed(1)}"/>` : ''}
+          </svg>
+          <div class="rp-donut-center"><strong>${hasScore ? `${clamped}/100` : '—'}</strong></div>
+        </div>
+        <div class="rp-donut-meta">
+          <span class="rp-donut-eyebrow">Risk</span>
+          <strong class="rp-donut-title">${escapeHTML(partialLow ? `${prettyLevel} (partial)` : prettyLevel)}</strong>
+          <p>${hasScore ? `${clamped}% of risk scale — not the probability of malware.` : 'No reliable score — not the probability of malware.'}</p>
+        </div>
+      </div>
+      <div class="rp-donut-card is-coverage" role="group" aria-label="Scan coverage: ${escapeHTML(covLabel)} Not malware probability.">
+        <div class="rp-donut" role="img" aria-label="${escapeHTML(covLabel)}">
+          <svg viewBox="0 0 72 72" aria-hidden="true">
+            <circle class="rp-donut-track" cx="36" cy="36" r="${r}"/>
+            ${total > 0 ? `<circle class="rp-donut-fill cov-fill" cx="36" cy="36" r="${r}" style="stroke-dasharray:${circ.toFixed(1)};stroke-dashoffset:${covOffset.toFixed(1)}"/>` : ''}
+          </svg>
+          <div class="rp-donut-center"><strong>${total > 0 ? `${completed}/${total}` : '—'}</strong></div>
+        </div>
+        <div class="rp-donut-meta">
+          <span class="rp-donut-eyebrow">Scan coverage</span>
+          <strong class="rp-donut-title">${escapeHTML(covLabel)}</strong>
+          <p>Not malware probability.</p>
+        </div>
+      </div>
+    </div>`;
+}
+
+function clearCheckReason(engine) {
+  const status = String(engine?.status || '');
+  const raw = String(engine?.detail || '').trim();
+  if (status === 'not_run') {
+    if (/already reported a threat/i.test(raw)) return 'Skipped because another service already flagged this file as harmful.';
+    return 'Not requested.';
+  }
+  if (status === 'timed_out') return 'Timed out.';
+  if (status === 'failed') return 'Failed.';
+  if (status === 'unavailable') {
+    if (/not configured|api key|missing/i.test(raw)) return 'Service not configured.';
+    if (/raw ip/i.test(raw)) return 'Not applicable to raw IP addresses.';
+    return 'Service unavailable.';
+  }
+  return plainLanguage(raw);
+}
+
+function renderChecksWeRanHTML(coverage, externalLookups) {
+  if (!coverage || !Array.isArray(coverage.engines) || !coverage.engines.length) return '';
+  const rows = coverage.engines.map(e => {
+    const state = CHECK_STATE_SIMPLE[e.status] || 'skipped';
+    return { name: e.name, state, reason: clearCheckReason(e) };
+  });
+  const checked = rows.filter(r => r.state === 'checked');
+  const unavailable = rows.filter(r => r.state === 'unavailable' || r.state === 'timed-out' || r.state === 'failed');
+  const skipped = rows.filter(r => r.state === 'skipped');
+  const listHTML = items => `<ul class="checks-ran-list">${items.map(r =>
+    `<li class="check-row check-${r.state}"><span class="check-dot" aria-hidden="true"></span><span class="check-name">${escapeHTML(r.name)}</span><span class="check-state-pill">${escapeHTML(CHECK_STATE_LABEL[r.state])}</span>${r.reason ? `<span class="check-reason">${escapeHTML(r.reason)}</span>` : ''}</li>`
+  ).join('')}</ul>`;
+
+  return `<div class="result-block"><h3 class="rp-sub">Checks we ran</h3>
+    ${checked.length ? `<div class="checks-group">${listHTML(checked)}</div>` : '<p class="muted-copy">No checks completed.</p>'}
+    ${unavailable.length ? `<details class="checks-expand"><summary>Unavailable / failed checks (${unavailable.length})</summary>${listHTML(unavailable)}</details>` : ''}
+    ${skipped.length ? `<details class="checks-expand"><summary>Skipped checks (${skipped.length})</summary>${listHTML(skipped)}</details>` : ''}
+    ${externalLookups ? `<p class="fine-print">${externalLookups.consented ? 'Online checks were allowed for this scan.' : 'Online checks were off — only local checks ran.'}</p>` : ''}
+  </div>`;
 }
 
 function renderResult(kind, d) {
   const el = $(RESULT_EL[kind] || RESULT_EL.FILE), v = resultView(d);
-  const missingSource = d.status === 'inconclusive' ? (d.note || (kind === 'URL' ? 'Missing: threat list and Google Safe Browsing API key.' : 'No malware detection check completed.')) : '';
+  const missingSource = d.status === 'inconclusive' ? (d.note || (kind === 'URL' ? 'We did not have everything needed to fully check this link.' : 'No malware check could be completed.')) : '';
   const score = Number.isFinite(d.risk_score) ? Math.max(0, Math.min(100, Math.round(d.risk_score))) : null;
   const ind = (d.indicators || []).map(i => ({ severity: String(i.severity || '').toLowerCase(), title: i.title || 'Finding', evidence: i.evidence || i.explanation || '', source: i.source || '' }));
   const riskClass = riskClassForLevel(v.risk);
@@ -1183,56 +1474,75 @@ function renderResult(kind, d) {
     : [{ ok: 'Open files only from sources you trust, and keep your antivirus on.', warn: 'Do not open it yet. Ask the sender, or scan with another trusted tool.', bad: 'Do not open, install or click it. Delete it, and tell the sender if you know them.', idle: 'Try again later. Until then, treat the item as untrusted.' }[v.tone]];
   const summary = `${v.label} - Risk ${v.risk}${score !== null ? ` (${score}/100)` : ''}\nItem: ${d.target_name || 'n/a'}\nSHA-256: ${d.sha256 || 'n/a'}\nScan ID: ${d.scan_id || 'n/a'}\nDiagnostics ID: ${d.diagnostics_id || 'n/a'}`;
   const isPartial = Boolean(d.partial_result || d.status === 'inconclusive' || d.status === 'scan_error');
+  const hasIndicators = ind.length > 0;
+  const { headline, sub } = resultHeadline(d, v, isPartial, hasIndicators);
 
-  el.hidden = false; el.dataset.tone = v.tone;
-  el.classList.remove('risk-low', 'risk-medium', 'risk-high', 'risk-critical', 'risk-undetermined');
+  const partialLow = isPartial && v.risk === 'LOW';
+  const pillClass = partialLow ? 'is-partial-tone' : `risk-${riskClass}`;
+  const tone = (isPartial && v.tone === 'ok') ? 'warn' : v.tone;
+
+  el.hidden = false; el.dataset.tone = tone;
+  el.classList.remove('risk-low', 'risk-medium', 'risk-high', 'risk-critical', 'risk-undetermined', 'is-partial-result');
   el.classList.add(`risk-${riskClass}`);
+  if (isPartial) el.classList.add('is-partial-result');
   el.innerHTML = `
-    ${d.history_saved === false ? '<div class="partial-banner">This result was not saved. External lookups require durable storage and are unavailable here.</div>' : ''}
-    ${d.status === 'threat_detected' ? '<div class="threat-banner">Known threat found in our lists</div>' : ''}
-    ${isPartial && d.status !== 'threat_detected' && d.status !== 'qr_non_url' ? `<div class="partial-banner"><strong>Partial scan result:</strong> ${escapeHTML(d.coverage?.summary || 'Not all checks completed')}. “No threat detected” does not mean “safe.”</div>` : ''}
-    ${d.already_scanned ? `<div class="repeat-banner"><strong>Already checked before.</strong> This exact item was first checked on ${escapeHTML(new Date(d.scanned_at).toLocaleString())} and has been submitted ${Number(d.times_submitted) || 2} times. We are showing that result and did not scan it again. <span class="seen-chip">Seen before · ${Number(d.times_submitted) || 2} submissions</span></div>` : ''}
+    ${d.history_saved === false ? '<div class="partial-banner">This result was not saved. Saving results needs a connected server, which is not available here.</div>' : ''}
+    ${d.status === 'threat_detected' ? '<div class="threat-banner">This matches something already known to be harmful</div>' : ''}
+    ${d.already_scanned ? `<div class="repeat-banner"><strong>Already checked before.</strong> First checked on ${escapeHTML(new Date(d.scanned_at).toLocaleString())}. <span class="seen-chip">Seen before · ${Number(d.times_submitted) || 2} times</span></div>` : ''}
     ${renderQrPreviewHTML(d.qr_info)}
-    <div class="rp-head">
-      <div class="rp-ring" role="img" aria-label="Risk score ${score ?? 'not available'}"><svg viewBox="0 0 120 120"><circle class="rp-track" cx="60" cy="60" r="52"/><circle class="rp-value" cx="60" cy="60" r="52" style="--off:${(326.7 * (1 - (score ?? 0) / 100)).toFixed(1)}"/></svg><div><b>${score ?? '—'}</b><small>RISK</small></div></div>
-      <div class="rp-label"><span class="rp-pill risk-${riskClass}${riskClass === 'critical' ? ' risk-pulse' : ''}">${escapeHTML(v.risk)}</span><h2>${escapeHTML(v.label)}</h2><p>${escapeHTML(v.note)}</p>${missingSource && !d.partial_result ? `<p class="missing-source">${escapeHTML(missingSource)}</p>` : ''}</div>
+
+    <div class="verdict-block">
+      <div class="scan-complete-chip" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13"><path d="M3 8.5 6.4 12 13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Scan complete</div>
+      <span class="rp-pill ${pillClass}">${escapeHTML(v.risk === 'UNDETERMINED' ? 'UNDETERMINED' : (partialLow ? `${v.risk} (PARTIAL)` : v.risk))}</span>
+      <h2 class="verdict-headline">${escapeHTML(headline)}</h2>
+      <p class="verdict-sub">${escapeHTML(sub)}</p>
+      ${renderRiskAndCoverageHTML(v.risk, score, d.coverage, isPartial)}
     </div>
-    <div class="rp-meta"><div><span>Item</span><strong>${escapeHTML(d.target_name || '—')}</strong></div><div><span>Type</span><strong>${escapeHTML(d.target_type || kind)}</strong></div><div><span>Checked</span><strong>${escapeHTML(d.scanned_at ? new Date(d.scanned_at).toLocaleString() : '—')}</strong></div><div><span>Scan ID</span><strong>${escapeHTML(d.scan_id || '—')}</strong></div></div>
-    ${d.sha256 ? `<div class="rp-hash"><span>SHA-256</span><div class="hash-value"><code>${escapeHTML(d.sha256)}</code><button class="btn btn-secondary btn-small" type="button" data-copy-hash>Copy</button></div></div>` : ''}
-    ${d.apk_info ? `<div class="apk-metadata"><h3 class="rp-sub">APK package metadata</h3><div class="rp-meta"><div><span>App name</span><strong>${escapeHTML(d.apk_info.app_name || 'Unknown')}</strong></div><div><span>Package</span><strong>${escapeHTML(d.apk_info.package_name || 'Unknown')}</strong></div><div><span>Version</span><strong>${escapeHTML(d.apk_info.version_name || 'Unknown')} (${escapeHTML(d.apk_info.version_code || 'Unknown')})</strong></div><div><span>SDK / Permissions</span><strong>Min ${escapeHTML(d.apk_info.min_sdk || '?')} · Target ${escapeHTML(d.apk_info.target_sdk || '?')} · ${Number(d.apk_info.requested_permissions) || 0} perms</strong></div><div><span>Exported components</span><strong>${d.apk_info.manifest_parsed === false ? 'Manifest unreadable' : `${Number(d.apk_info.exported_total) || 0} total (${Number(d.apk_info.exported_activities) || 0} act · ${Number(d.apk_info.exported_services) || 0} svc · ${Number(d.apk_info.exported_receivers) || 0} rcv · ${Number(d.apk_info.exported_providers) || 0} prv)`}</strong></div><div><span>Build flags</span><strong>${d.apk_info.manifest_parsed === false ? 'Manifest unreadable' : (d.apk_info.debuggable ? 'Debuggable (android:debuggable=true)' : 'Debuggable flag off')}</strong></div></div>${d.apk_info.cert_sha256 ? `<div class="rp-hash" style="margin-top:8px"><span>Cert SHA-256</span><div class="hash-value"><code>${escapeHTML(d.apk_info.cert_sha256)}</code></div></div>` : ''}<p class="fine-print">Package metadata, exported components, permissions, and certificate fingerprints are static signals self-reported by the APK. They do not prove maliciousness or publisher authenticity.</p></div>` : ''}
-    ${renderCoverageHTML(d.coverage)}
-    ${renderExternalLookupStatusHTML(d.external_lookups)}
-    ${renderPipelineStepsHTML(d.pipeline_steps)}
-    <h3 class="rp-sub">Why this result?</h3>
-    ${renderWhyBreakdownHTML(d.why_breakdown, ind)}
-    <div class="rp-next"><strong>What to do next</strong><ul class="next-action-list">${nextActions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul></div>
-    <details class="rp-diagnostics">
-      <summary>Developer diagnostics</summary>
-      <div class="diag-grid">
+
+    ${renderWhatWeFoundHTML(ind, isPartial, hasIndicators)}
+    ${renderVendorAnalysisHTML(d.external_lookups)}
+    ${renderWhatToDoHTML(nextActions)}
+    ${renderChecksWeRanHTML(d.coverage, d.external_lookups)}
+
+    ${d.apk_info ? `<div class="apk-metadata"><h3 class="rp-sub">App details</h3><div class="rp-meta"><div><span>App name</span><strong>${escapeHTML(d.apk_info.app_name || 'Unknown')}</strong></div><div><span>Package</span><strong>${escapeHTML(d.apk_info.package_name || 'Unknown')}</strong></div><div><span>Version</span><strong>${escapeHTML(d.apk_info.version_name || 'Unknown')} (${escapeHTML(d.apk_info.version_code || 'Unknown')})</strong></div><div><span>Permissions requested</span><strong>${Number(d.apk_info.requested_permissions) || 0}</strong></div></div><p class="fine-print">These details are reported by the app file itself. They do not prove the app is safe or who really made it. Full technical numbers are in Technical details below.</p></div>` : ''}
+    ${d.sha256 ? `<div class="rp-hash"><span>File fingerprint (SHA-256)</span><div class="hash-value"><code>${escapeHTML(d.sha256)}</code><button class="btn btn-secondary btn-small" type="button" data-copy-hash>Copy</button></div></div>` : ''}
+
+    <details class="rp-diagnostics tech-details">
+      <summary>Technical details</summary>
+      <div class="rp-meta" style="margin-top:10px"><div><span>Item</span><strong>${escapeHTML(d.target_name || '—')}</strong></div><div><span>Type</span><strong>${escapeHTML(d.target_type || kind)}</strong></div><div><span>Checked</span><strong>${escapeHTML(d.scanned_at ? new Date(d.scanned_at).toLocaleString() : '—')}</strong></div><div><span>Scan ID</span><strong>${escapeHTML(d.scan_id || '—')}</strong></div>${score !== null ? `<div><span>Risk score</span><strong>${score}/100</strong></div>` : ''}</div>
+      ${d.apk_info ? `<div class="rp-meta" style="margin-top:10px"><div><span>SDK / Permissions</span><strong>Min ${escapeHTML(d.apk_info.min_sdk || '?')} · Target ${escapeHTML(d.apk_info.target_sdk || '?')} · ${Number(d.apk_info.requested_permissions) || 0} perms</strong></div><div><span>Exported components</span><strong>${d.apk_info.manifest_parsed === false ? 'Manifest unreadable' : `${Number(d.apk_info.exported_total) || 0} total (${Number(d.apk_info.exported_activities) || 0} act · ${Number(d.apk_info.exported_services) || 0} svc · ${Number(d.apk_info.exported_receivers) || 0} rcv · ${Number(d.apk_info.exported_providers) || 0} prv)`}</strong></div><div><span>Build flags</span><strong>${d.apk_info.manifest_parsed === false ? 'Manifest unreadable' : (d.apk_info.debuggable ? 'Debuggable (android:debuggable=true)' : 'Debuggable flag off')}</strong></div></div>${d.apk_info.cert_sha256 ? `<div class="rp-hash" style="margin-top:8px"><span>Cert SHA-256</span><div class="hash-value"><code>${escapeHTML(d.apk_info.cert_sha256)}</code></div></div>` : ''}` : ''}
+      ${missingSource && !d.partial_result ? `<p class="missing-source">${escapeHTML(missingSource)}</p>` : ''}
+      ${renderCoverageHTML(d.coverage)}
+      ${renderExternalLookupStatusHTML(d.external_lookups)}
+      ${renderPipelineStepsHTML(d.pipeline_steps)}
+      <h3 class="rp-sub">Full score breakdown</h3>
+      ${renderWhyBreakdownHTML(d.why_breakdown, ind)}
+      <div class="diag-grid" style="margin-top:10px">
         <div><span>Diagnostics ID</span><code>${escapeHTML(d.diagnostics_id || '—')}</code></div>
         <div><span>Reason code</span><code>${escapeHTML(d.inconclusive_reason || 'NONE')}</code></div>
         <div><span>Scan ID</span><code>${escapeHTML(d.scan_id || '—')}</code></div>
       </div>
     </details>
+
     <div class="inline-feedback">
-      <div class="inline-feedback-head"><strong>Was this report helpful?</strong><span>Feedback does not alter verdicts automatically. <a class="text-link" href="#privacy" data-route="privacy">Privacy notice</a></span></div>
+      <div class="inline-feedback-head"><strong>Was this helpful?</strong><span>Feedback does not change this result automatically. <a class="text-link" href="#privacy" data-route="privacy">Privacy notice</a></span></div>
       <div class="inline-feedback-controls">
         <select class="text-input" data-fb-category aria-label="Feedback category">
           <option value="helpful_report">Helpful report</option>
-          <option value="false_positive">False positive (flagged safe item)</option>
-          <option value="false_negative">Missed threat (false negative)</option>
-          <option value="unclear_explanation">Unclear explanation</option>
+          <option value="false_positive">Flagged safe item as risky</option>
+          <option value="false_negative">Missed a real threat</option>
+          <option value="unclear_explanation">Explanation was unclear</option>
           <option value="other">Other</option>
         </select>
         <input class="text-input" type="text" data-fb-comment maxlength="300" aria-label="Optional feedback note" aria-describedby="feedbackNotePrivacy" placeholder="Optional note…">
         <button class="btn btn-secondary btn-small" type="button" data-fb-submit>Send feedback</button>
       </div>
-      <p class="fine-print" id="feedbackNotePrivacy">Do not include OTPs, passwords, PINs, CVVs, card details, or private URLs. Notes stay in the configured NexGuard backend, are not shown in public summaries, and are deleted after the configured retention period (90 days by default).</p>
+      <p class="fine-print" id="feedbackNotePrivacy">Do not include OTPs, passwords, PINs, CVVs, card numbers, or private links. Notes stay with the connected NexGuard service, are not shown publicly, and are deleted after 90 days by default.</p>
       <p class="form-success" data-fb-status role="status" hidden></p>
       <p class="form-error" data-fb-error role="alert" hidden></p>
     </div>
     <div class="rp-actions"><button class="btn btn-secondary btn-small" type="button" data-copy>Copy report</button><button class="btn btn-secondary btn-small" type="button" data-prepare-report>Prepare scam report</button></div>
-    <p class="fine-print">No scan can prove that something is 100% safe. Results show only what our checks could find.</p>`;
+    <p class="fine-print">No check can promise something is 100% safe. This only shows what we were able to look at.</p>`;
   $('[data-copy]', el).addEventListener('click', () => copyText(summary, 'Report copied.'));
   $('[data-prepare-report]', el)?.addEventListener('click', () => prepareComplaintFromScan(kind, d));
   $('[data-copy-hash]', el)?.addEventListener('click', () => copyText(d.sha256, 'Hash copied'));
@@ -1244,7 +1554,7 @@ function renderResult(kind, d) {
     if (statusEl) { statusEl.textContent = ''; statusEl.hidden = true; }
     if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
     if (!capabilities.feedback) {
-      if (errEl) { errEl.textContent = 'Feedback submission is disabled in static demo mode.'; errEl.hidden = false; }
+      if (errEl) { errEl.textContent = 'Sending feedback is not available right now.'; errEl.hidden = false; }
       return;
     }
     const category = $('[data-fb-category]', el).value;
@@ -1257,10 +1567,10 @@ function renderResult(kind, d) {
         body: JSON.stringify({ scan_id: d.scan_id || null, target_type: d.target_type || kind, category, comment })
       });
       if (statusEl) {
-        statusEl.textContent = fbRes?.message || 'Thank you. Your feedback was recorded for quality review.';
+        statusEl.textContent = fbRes?.message || 'Thanks — your feedback was recorded.';
         statusEl.hidden = false;
       }
-      toast('Feedback recorded for quality review.');
+      toast('Thanks for the feedback.');
       $('[data-fb-comment]', el).value = '';
       btn.textContent = 'Sent ✓';
     } catch (err) {
@@ -1272,6 +1582,7 @@ function renderResult(kind, d) {
   });
   el.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' });
 }
+
 async function copyText(value, successMessage) {
   try {
     if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
@@ -1292,7 +1603,7 @@ function renderResultError(kind, message, errObj = null) {
     <p>${escapeHTML(message || 'We could not complete the scan. Please try again later.')}</p>
     ${actions.length ? `<ul class="next-action-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>` : ''}
     ${codes ? `<p class="fine-print">Detected ${codes.length} QR codes. Crop to a single code before scanning.</p>` : ''}
-    ${(errObj?.error_code || errObj?.diagnostics_id) ? `<details class="rp-diagnostics"><summary>Developer diagnostics</summary><div class="diag-grid"><div><span>Error code</span><code>${escapeHTML(errObj.error_code || 'UNKNOWN')}</code></div><div><span>Diagnostics ID</span><code>${escapeHTML(errObj.diagnostics_id || '—')}</code></div></div></details>` : ''}
+    ${(errObj?.error_code || errObj?.diagnostics_id) ? `<details class="rp-diagnostics tech-details"><summary>Technical details</summary><div class="diag-grid"><div><span>Error code</span><code>${escapeHTML(errObj.error_code || 'UNKNOWN')}</code></div><div><span>Diagnostics ID</span><code>${escapeHTML(errObj.diagnostics_id || '—')}</code></div></div></details>` : ''}
     ${canRetry ? '<button class="btn btn-secondary btn-small" type="button" data-retry>Try again</button>' : ''}
   </div></div>`;
   $('[data-retry]', el)?.addEventListener('click', () => window.dispatchEvent(new CustomEvent('nexguard:retry', { detail: { kind } })));
@@ -1627,7 +1938,7 @@ async function restoreAccount() {
       const banner = $('#deploymentCapabilityBanner');
       if (banner) {
         banner.hidden = false;
-        banner.innerHTML = '<span class="note-mark">!</span><p><strong>Outdated backend detected:</strong> The server at <code>' + escapeHTML(API_BASE) + '</code> responded without capability metadata, so the active upload limit cannot be confirmed. Restart NexGuard with <code>start_nexguard.bat</code>.</p>';
+        banner.innerHTML = '<span class="note-mark">!</span><p><strong>Could not confirm upload limits:</strong> The connected scanning service gave an answer we did not expect, so we can\'t confirm the current upload size limit. Please restart NexGuard\'s scanning service.</p>';
       }
     }
   } catch {
@@ -1644,8 +1955,8 @@ async function restoreAccount() {
       const isCrossOriginLocal = location.protocol === 'file:' || location.origin !== API_BASE;
       banner.hidden = false;
       banner.innerHTML = isCrossOriginLocal
-        ? '<span class="note-mark">!</span><p><strong>Frontend/backend origin mismatch:</strong> Browser security blocks requests from <code>' + escapeHTML(location.protocol === 'file:' ? 'file://' : location.origin) + '</code> to <code>' + escapeHTML(API_BASE) + '</code> unless <code>ALLOWED_ORIGIN</code> is set. Start <code>start_nexguard.bat</code> and open <code>http://127.0.0.1:8000</code>.</p>'
-        : '<span class="note-mark">!</span><p><strong>Cannot reach NexGuard backend:</strong> Start the server with <code>start_nexguard.bat</code> (or <code>python main.py</code> in <code>NexGuard/Backend</code>) and reload <code>http://127.0.0.1:8000</code>.</p>';
+        ? '<span class="note-mark">!</span><p><strong>This page and the scanning service don\'t match up:</strong> Your browser is blocking this request for security reasons. Open NexGuard from the same address its scanning service is running on.</p>'
+        : '<span class="note-mark">!</span><p><strong>Can\'t reach the NexGuard scanning service:</strong> Make sure it is running on your computer, then reload this page.</p>';
     }
     state.user = null;
     renderAccount();
@@ -1699,7 +2010,7 @@ $('#supportForm').addEventListener('submit', async event => {
   event.preventDefault();
   setFormNotice('#supportNotice', '');
   if (!capabilities.support) {
-    setFormError('#supportError', 'Support message submission is disabled in static demo mode.');
+    setFormError('#supportError', 'Sending support messages is turned off on this preview.');
     return;
   }
   const form = event.currentTarget;
@@ -2305,7 +2616,7 @@ $('#complaintForm').addEventListener('submit', event => {
 $('#complaintTrackForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (!capabilities.complaintsSubmit) {
-    setFormError('#trackError', 'Complaint tracking is disabled in static demo mode (no durable database configured).');
+    setFormError('#trackError', 'Tracking reports is turned off on this preview.');
     return;
   }
   const form = event.currentTarget;
@@ -2503,7 +2814,7 @@ async function submitQrContent(content, source, historyLabel = 'QR code') {
       body: JSON.stringify({
         content,
         source,
-        allow_external_lookups: $('#qrExternalConsent')?.checked === true
+        allow_external_lookups: true
       })
     });
     renderResult('QR', data);

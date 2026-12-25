@@ -30,6 +30,7 @@ Backend/uploads_tmp/*
 
 # Generated public threat-feed data
 Backend/feeds/blocklist.txt
+Backend/admin_report.html
 public/
 
 .vercel

@@ -2053,9 +2053,7 @@ def scan_upload(kind):
         external_hash = file_hash_reputation.lookup_sha256(sha, consent=allow_external, store=db)
         vt = reputation.lookup("virustotal", sha, consent=allow_external, store=db)
         mh = reputation.lookup("meta_hash", sha, consent=allow_external, store=db)
-        hash_match = vt["verdict"] == "match" or mh["verdict"] == "match" or any(i.get("type") == "known_malware_hash" for i in external_hash["indicators"])
-        hybrid = (provider_result("hybrid_hash", "not_run", summary="A prior hash provider already reported a threat.") if hash_match
-                  else reputation.lookup("hybrid_hash", sha, consent=allow_external, store=db))
+        hybrid = reputation.lookup("hybrid_hash", sha, consent=allow_external, store=db)
         external_hash["provider_results"].extend([vt, mh, hybrid])
         engines.append({"id": "hybrid_hash", "name": "Hybrid Analysis historical hash search", "scope": "external",
                         "status": "warning_found" if hybrid["verdict"] in ("match", "context") else "completed" if hybrid["status"] == "ok" else "not_run" if hybrid["status"] in ("skipped_no_consent", "not_run") else "unavailable" if hybrid["status"] == "not_configured" else hybrid["status"],

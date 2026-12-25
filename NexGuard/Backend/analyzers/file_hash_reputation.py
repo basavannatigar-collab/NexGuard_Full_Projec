@@ -13,7 +13,7 @@ MAX_RESPONSE_BYTES = 256 * 1024
 
 
 def malwarebazaar_key():
-    return os.environ.get("MALWAREBAZAAR_AUTH_KEY", "").strip()
+    return (os.environ.get("MALWAREBAZAAR_AUTH_KEY") or os.environ.get("ABUSECH_AUTH_KEY") or "").strip()
 
 
 def configured():

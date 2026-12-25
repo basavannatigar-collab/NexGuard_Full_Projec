@@ -33,8 +33,15 @@ if not exist "%VENV_PY%" (
 
 "%VENV_PY%" -c "import flask, waitress" >nul 2>nul
 if errorlevel 1 (
-    echo ERROR: Flask or Waitress is missing. Fix: .\venv\Scripts\python.exe -m pip install -r requirements.txt
-    exit /b 1
+    python -c "import flask, waitress" >nul 2>nul
+    if not errorlevel 1 (
+        echo Using system Python ^(Flask and Waitress found^).
+        set "VENV_PY=python"
+        set "NEX_BACKEND_PY=python"
+    ) else (
+        echo ERROR: Flask or Waitress is missing. Fix: .\venv\Scripts\python.exe -m pip install -r requirements.txt
+        exit /b 1
+    )
 )
 "%VENV_PY%" -c "import yara" >nul 2>nul
 if errorlevel 1 (

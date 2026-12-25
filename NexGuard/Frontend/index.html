@@ -172,7 +172,7 @@
                 </svg></span></div>
             <p class="tool-label">QR CODE & LINK CHECK</p>
             <h3>QR Scanner</h3>
-            <p>Decode QR images or camera captures safely and run extracted URLs through the URL pipeline.</p>
+            <p>Decode QR images or camera captures safely, and check any link found inside the same way as the URL Scanner.</p>
             <button class="text-link" data-route="qr">Open QR scanner <span><svg class="ui-icon ui-icon-small"
                   viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M7 17 17 7M8 7h9v9" />
@@ -251,9 +251,9 @@
             <p class="fx-hint">Use the buttons, numbered steps, or left and right arrow keys.</p>
           </div>
         </section>
-        <section class="fx-wire" id="fxWire" aria-label="Inspection pipeline stages">
+        <section class="fx-wire" id="fxWire" aria-label="Steps from upload to result">
           <div class="fx-sec">
-            <p class="eyebrow">THE PIPELINE</p>
+            <p class="eyebrow">STEP BY STEP</p>
             <h2>From upload to verdict</h2>
           </div>
           <div class="fx-wire-l"><i class="fx-wire-f"></i>
@@ -372,16 +372,11 @@
               <div class="metadata-item"><span>Upload limit</span><strong id="fileMetaLimit">—</strong></div>
               <div class="metadata-item"><span>Execution</span><strong class="safe-value">Never</strong></div>
             </div>
-            <label class="consent-row" id="fileCloudConsentRow" hidden><input id="fileCloudConsent" type="checkbox">
-              <span>I agree to send this file to MetaDefender Cloud (OPSWAT) for scanning. Public API submissions may be shared with the cybersecurity community. Do not submit private files.</span></label>
-            <label class="consent-row" id="fileHashConsentRow"><input id="fileHashConsent" type="checkbox">
-              <span>Allow optional external hash lookups. Only the SHA-256 fingerprint is sent to configured reputation providers.</span></label>
+            <p class="fine-print">Clicking <strong>Check this file</strong> runs local checks and checks the file’s SHA-256 fingerprint against configured online reputation services. The file itself is never sent to those services.</p>
             <button class="btn btn-primary btn-wide" id="scanFileButton" type="button">Check this file <span
                 aria-hidden="true">→</span></button>
-            <p class="fine-print" id="fileLimitFinePrint">The backend runs static checks and deletes the temporary
-              upload when scanning
-              finishes. The configured limit applies only to this backend; hosting providers may enforce smaller
-              request limits.</p>
+            <p class="fine-print" id="fileLimitFinePrint">Your file is checked and then deleted right away. The
+              size limit shown above may be smaller on some hosted deployments.</p>
             <p class="fine-print"><a class="text-link" href="#privacy" data-route="privacy">Privacy &amp; file-retention notice →</a></p>
           </section>
           <aside class="panel side-panel reveal" aria-labelledby="reportPreviewTitle">
@@ -462,13 +457,9 @@
                 </svg></span><input id="urlInput" class="text-input" type="url" placeholder="https://example.com"
                 autocomplete="url" spellcheck="false"></div><button class="btn btn-primary btn-wide" id="checkUrlButton"
               type="button">Check this link <span>→</span></button>
-            <label class="consent-row" for="urlExternalConsent"><input id="urlExternalConsent" type="checkbox">
-              <span>Allow configured external reputation providers to receive this URL or domain. Off by default.</span></label>
-            <p class="fine-print">URLs can contain private tokens or
-              account details; remove those before sharing. Checks may still use NexGuard’s local threat feed. <a
+            <p class="fine-print">Clicking <strong>Check this link</strong> runs local checks and checks the link (and domain name for website age) against configured online safety services. The website itself is never opened. Remove private tokens first. <a
                 class="text-link" href="#privacy" data-route="privacy">Privacy &amp; lookup policy →</a></p>
-            <p class="fine-print" id="urlProviderStatusHint">External provider availability is reported by the connected
-              backend (disabled in static demo mode).</p>
+            <p class="fine-print" id="urlProviderStatusHint">Checking which online services are available…</p>
           </section>
           <aside class="panel side-panel reveal" aria-label="URL inspection checks">
             <div class="panel-heading">
@@ -492,8 +483,8 @@
                 </div>
               </div>
               <div>
-                <div><strong>Reputation evidence</strong>
-                  <p>Known phishing or malicious reputation, where a configured service has a match.</p>
+                <div><strong>Known-threat match</strong>
+                  <p>Whether this link matches something already known to be a scam or harmful site.</p>
                 </div>
               </div>
             </div>
@@ -520,8 +511,8 @@
         <div class="banner-content">
           <p class="eyebrow">QR CODE INSPECTION</p>
           <h1 id="qrTitle">QR Code Scanner</h1>
-          <p>Decode QR images or camera captures safely. Extracted URLs run through the full URL detection pipeline
-            without ever opening them.</p>
+          <p>Decode QR images or camera captures safely. Any link inside gets checked the same way as the URL Scanner,
+            without ever opening it.</p>
         </div><span class="banner-symbol" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"
             aria-hidden="true">
             <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h3v3h-3zM18 18h2v2h-2z" />
@@ -550,11 +541,7 @@
                   id="qrSelectedDetails">—</span></div><button class="quiet-button" id="removeQrFile"
                 type="button">Remove</button>
             </div>
-            <label class="consent-row" for="qrExternalConsent">
-              <input id="qrExternalConsent" type="checkbox" value="true">
-              <span>Allow optional external URL reputation checks for a decoded website link. This sends the decoded URL to configured providers; it is off by default.</span>
-            </label>
-            <p class="fine-print" id="qrProviderStatusHint">The image stays on this device. Only decoded text is sent to NexGuard; optional URL lookups require your consent.</p>
+            <p class="fine-print" id="qrProviderStatusHint">The image stays on this device. If it contains a link, checking it also queries configured online safety services (and domain age). The website itself is never opened.</p>
             <a class="text-link" href="#privacy" data-route="privacy">Privacy &amp; QR policy →</a>
             <div class="button-row qr-actions-row">
               <button class="btn btn-primary" id="scanQrImageButton" type="button">Decode &amp; check QR
@@ -586,15 +573,14 @@
                 </div>
               </div>
               <div class="report-row">
-                <div><strong>2. Content classification</strong>
-                  <p>Web URLs go through the URL detection pipeline; plain text, Wi-Fi, or other types are shown without
-                    URL scanning.</p>
+                <div><strong>2. What kind of content it is</strong>
+                  <p>A website link goes through the same checks as the URL Scanner; plain text, Wi-Fi details, or other
+                    content is just shown to you, with no link checks needed.</p>
                 </div>
               </div>
               <div class="report-row">
-                <div><strong>3. Step-by-step transparency</strong>
-                  <p>Displays every URL pipeline stage: parsing, features, lookalikes, HTTPS, threat feeds, rule-based
-                    risk score, and verdict.</p>
+                <div><strong>3. A clear result</strong>
+                  <p>You get a plain-language verdict, with the full technical breakdown available if you want it.</p>
                 </div>
               </div>
             </div>
@@ -650,10 +636,7 @@
               <div class="metadata-item"><span>Package file</span><strong id="apkFileName">Not selected</strong></div>
               <div class="metadata-item"><span>Selected size</span><strong id="apkSize">—</strong></div>
               <div class="metadata-item"><span>Upload limit</span><strong id="apkMetaLimit">—</strong></div>
-            </div><label class="consent-row" id="apkCloudConsentRow" hidden><input id="apkCloudConsent" type="checkbox">
-              <span>I agree to send this APK to MetaDefender Cloud (OPSWAT) for scanning. Public API submissions may be shared with the cybersecurity community. Do not submit private files.</span></label>
-            <label class="consent-row" id="apkHashConsentRow"><input id="apkHashConsent" type="checkbox">
-              <span>Allow optional external hash lookups. Only the SHA-256 fingerprint is sent to configured reputation providers.</span></label>
+            </div><p class="fine-print">Clicking <strong>Check this APK</strong> runs local checks and checks the APK’s SHA-256 fingerprint against configured online reputation services. The APK itself is never sent to those services.</p>
             <button class="btn btn-primary btn-wide" id="analyzeApkButton" type="button">Check this APK
               <span>→</span></button>
             <p class="fine-print">APK files are uploaded to the configured backend, inspected statically, and deleted
@@ -1180,11 +1163,12 @@
                 SHA-256 hash, and findings stay in local SQLite for up to 90 days (guest scans are excluded from account
                 history). File and APK uploads are disabled on the static Vercel demo.</p>
             </div>
-            <div class="faq-item"><strong>Which checks are local and which are external?</strong>
-              <p>File structure, SHA-256 hashing, YARA, bounded archive/macro checks, static APK metadata, QR
-                decoding, and the local threat blocklist run locally without sending your item to third parties. Google
-                Safe Browsing, PhishTank, and RDAP domain-age lookups are external and run only when you check the
-                opt-in consent box on the URL or QR scanner. File and APK hash lookups are separately opt-in. Hosted file scanning requires separate consent to send the file to MetaDefender Cloud. YARA rules are limited pattern checks, not a full antivirus engine.</p>
+            <div class="faq-item"><strong>Which checks run on-device, and which go online?</strong>
+              <p>Looking at a file's structure, running our pattern checks, reading APK details, decoding QR images,
+                and checking our own threat list all happen on-device — nothing is sent anywhere. Google
+                Safe Browsing, PhishTank, and a domain-age lookup only run when you tick the consent box on the URL
+                or QR scanner. Online hash checks for files and APKs are a separate opt-in. Sending a file to
+                MetaDefender Cloud for an online scan needs its own separate consent too.</p>
             </div>
             <div class="faq-item"><strong>Can I upload an APK to execute it?</strong>
               <p>No. NexGuard runs static inspection only. APKs are never installed or executed by the website or

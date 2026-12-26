@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: nexguard
+    runtime: python
+    plan: free
+    rootDir: NexGuard/Backend
+    buildCommand: pip install -r requirements-render.txt
+    startCommand: python main.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: NEXGUARD_MAX_UPLOAD_MB
+        value: "20"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: NEXGUARD_ADMIN_TOKEN
+        generateValue: true
+      - key: SMTP_PORT
+        value: "587"
+      - key: MAIL_FROM_NAME
+        value: NexGuard
+      - key: DATABASE_URL
+        sync: false
+      - key: VIRUSTOTAL_API_KEY
+        sync: false
+      - key: METADEFENDER_API_KEY
+        sync: false
+      - key: HYBRID_ANALYSIS_API_KEY
+        sync: false
+      - key: ABUSECH_AUTH_KEY
+        sync: false
+      - key: MALWAREBAZAAR_AUTH_KEY
+        sync: false
+      - key: OTX_API_KEY
+        sync: false
+      - key: URLSCAN_API_KEY
+        sync: false
+      - key: PHISHTANK_API_KEY
+        sync: false
+      - key: ABUSEIPDB_API_KEY
+        sync: false
+      - key: GSB_API_KEY
+        sync: false
+      - key: GOOGLE_WEB_RISK_API_KEY
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_APP
+        sync: false

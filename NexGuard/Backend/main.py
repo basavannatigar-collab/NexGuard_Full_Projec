@@ -152,9 +152,9 @@ if not HOSTED_RUNTIME:
                 os.remove(_tmp_entry.path)
             except OSError:
                 pass
-DEFAULT_MAX_UPLOAD_MB = 4 if HOSTED_RUNTIME else 50
-MAX_UPLOAD_CEILING_MB = 4 if HOSTED_RUNTIME else 100
-QR_MAX_UPLOAD_MB = 15
+DEFAULT_MAX_UPLOAD_MB = 4 if HOSTED_RUNTIME else 20
+MAX_UPLOAD_CEILING_MB = 4 if HOSTED_RUNTIME else 20
+QR_MAX_UPLOAD_MB = 5
 UPLOAD_UNIT_BYTES = 1_000_000 if HOSTED_RUNTIME else 1024 * 1024
 MULTIPART_OVERHEAD_BYTES = 256_000 if HOSTED_RUNTIME else 1024 * 1024
 
@@ -2582,9 +2582,10 @@ if __name__ == "__main__":
     if len(_secret_from_env) < 32:
         print("WARNING: SECRET_KEY is unset or under 32 characters; using an ephemeral random key for this process.", flush=True)
     warn_stale_blocklist()
-    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8000"))
+    host = os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
     if DEBUG_ENABLED:
-        app.run(host=host, port=8000, debug=True, threaded=True)
+        app.run(host=host, port=port, debug=True, threaded=True)
     else:
         from waitress import serve
-        serve(app, host=host, port=8000)
+        serve(app, host=host, port=port)

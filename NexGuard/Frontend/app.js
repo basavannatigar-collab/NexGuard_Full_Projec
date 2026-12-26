@@ -616,7 +616,7 @@ const capabilities = Object.assign(
     support: Boolean(API_BASE),
     feedback: Boolean(API_BASE),
     maxUploadMb: 0,
-    maxUploadCeilingMb: 100,
+    maxUploadCeilingMb: 20,
     qrMaxUploadMb: 0,
     persistence: API_BASE ? 'sqlite_local' : 'none',
     externalProviders: null,
@@ -715,12 +715,13 @@ function applyCapabilitiesUI() {
       : `APK uploads: <strong>${escapeHTML(limitLabel)}</strong>`;
   }
   if ($('#qrDropLimit')) {
+    const qrLimitMb = Number(capabilities.qrMaxUploadMb) || 5;
     $('#qrDropLimit').innerHTML = qrScanOn
-      ? 'Maximum image size: <strong>8 MB</strong> (decoded in this browser; never uploaded)'
+      ? `Maximum image size: <strong>${qrLimitMb} MB</strong> (decoded in this browser; never uploaded)`
       : 'QR checks require a confirmed backend; QR images are never uploaded.';
   }
   if ($('#fileLimitFinePrint')) {
-    const ceiling = Number(capabilities.maxUploadCeilingMb) || 100;
+    const ceiling = Number(capabilities.maxUploadCeilingMb) || 20;
     $('#fileLimitFinePrint').textContent = uploadsAllowed
       ? `The backend runs static checks and deletes temporary uploads after scanning. Active limit: ${limitLabel} (hard ceiling: ${ceiling} MB; subject to host memory, disk, and scan-time limits).`
       : 'File and APK uploads only work when NexGuard is connected to its full scanning service.';
@@ -2709,7 +2710,7 @@ restoreAccount();
 
 /* ---- QR Code Scanner (browser-only image decoding + device camera) ---- */
 const QR_IMAGE_EXTENSIONS = new Set(['PNG', 'JPG', 'JPEG', 'WEBP', 'GIF', 'BMP']);
-const QR_MAX_IMAGE_BYTES = 8_000_000;
+const QR_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const QR_IMAGE_ERROR_TEXT = {
   DECODER_UNAVAILABLE: 'This browser does not have a QR decoder available. Update the browser or type the link into URL Scanner.',
   IMAGE_UNREADABLE: 'This image could not be decoded. Try a clear PNG, JPG, WEBP, GIF, or BMP image.',
@@ -2739,8 +2740,10 @@ function handleQrFile(file) {
     resetQrSelection('The selected QR image is empty (0 bytes).');
     return;
   }
-  if (file.size > QR_MAX_IMAGE_BYTES) {
-    resetQrSelection(`QR image exceeds the 8 MB browser decoding limit (${formatSize(file.size)}).`);
+  const qrLimitMb = Number(capabilities.qrMaxUploadMb) || 5;
+  const qrLimitBytes = qrLimitMb * 1024 * 1024;
+  if (file.size > qrLimitBytes) {
+    resetQrSelection(`QR image exceeds the ${qrLimitMb} MB browser decoding limit (${formatSize(file.size)}).`);
     return;
   }
   const ext = getExtension(file.name);

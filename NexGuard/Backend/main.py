@@ -2050,10 +2050,16 @@ def scan_upload(kind):
                 indicators.append({"type": "suspicious", "severity": "medium", "title": "MetaDefender reported a suspicious result",
                                    "evidence": cloud["summary"], "source": "MetaDefender Cloud"})
             ready = cloud["status"] == "ok"
-        external_hash = file_hash_reputation.lookup_sha256(sha, consent=allow_external, store=db)
-        vt = reputation.lookup("virustotal", sha, consent=allow_external, store=db)
-        mh = reputation.lookup("meta_hash", sha, consent=allow_external, store=db)
-        hybrid = reputation.lookup("hybrid_hash", sha, consent=allow_external, store=db)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_ext = pool.submit(file_hash_reputation.lookup_sha256, sha, consent=allow_external, store=db)
+            f_vt = pool.submit(reputation.lookup, "virustotal", sha, consent=allow_external, store=db)
+            f_mh = pool.submit(reputation.lookup, "meta_hash", sha, consent=allow_external, store=db)
+            f_ha = pool.submit(reputation.lookup, "hybrid_hash", sha, consent=allow_external, store=db)
+            external_hash = f_ext.result()
+            vt = f_vt.result()
+            mh = f_mh.result()
+            hybrid = f_ha.result()
         external_hash["provider_results"].extend([vt, mh, hybrid])
         engines.append({"id": "hybrid_hash", "name": "Hybrid Analysis historical hash search", "scope": "external",
                         "status": "warning_found" if hybrid["verdict"] in ("match", "context") else "completed" if hybrid["status"] == "ok" else "not_run" if hybrid["status"] in ("skipped_no_consent", "not_run") else "unavailable" if hybrid["status"] == "not_configured" else hybrid["status"],

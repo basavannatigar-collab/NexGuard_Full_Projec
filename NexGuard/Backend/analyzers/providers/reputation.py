@@ -311,7 +311,8 @@ def lookup(name, value, *, consent, store, deadline=None):
 
 
 def url_lookups(url, host, *, consent, store):
-    deadline = time.monotonic() + 12
+    from concurrent.futures import ThreadPoolExecutor
+    deadline = time.monotonic() + 6
     try:
         ipaddress.ip_address(host)
         names = [('web_risk', url), ('abuseipdb', host), ('meta_url', url)]
@@ -319,4 +320,5 @@ def url_lookups(url, host, *, consent, store):
         names = [('web_risk', url), ('meta_url', url)]
         if re.fullmatch(r'[a-zA-Z0-9.-]{1,253}', host):
             names.extend([('otx', host), ('urlscan', host)])
-    return [lookup(name, value, consent=consent, store=store, deadline=deadline) for name, value in names]
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        return list(pool.map(lambda pair: lookup(pair[0], pair[1], consent=consent, store=store, deadline=deadline), names))

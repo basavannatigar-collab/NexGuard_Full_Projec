@@ -1,4 +1,5 @@
 """Read-only, consent-gated reputation lookups with durable budgets and caching."""
+import base64
 import hashlib
 import ipaddress
 import json
@@ -12,11 +13,11 @@ from datetime import datetime, timedelta, timezone
 
 from . import result
 
-KEYS = {'virustotal': 'VIRUSTOTAL_API_KEY', 'web_risk': 'GOOGLE_WEB_RISK_API_KEY',
+KEYS = {'virustotal': 'VIRUSTOTAL_API_KEY', 'vt_url': 'VIRUSTOTAL_API_KEY', 'web_risk': 'GOOGLE_WEB_RISK_API_KEY',
         'otx': 'OTX_API_KEY', 'abuseipdb': 'ABUSEIPDB_API_KEY', 'urlscan': 'URLSCAN_API_KEY',
         'meta_hash': 'METADEFENDER_API_KEY', 'meta_url': 'METADEFENDER_API_KEY',
         'hybrid_hash': 'HYBRID_ANALYSIS_API_KEY'}
-LIMITS = {'virustotal': (4, 500), 'web_risk': (30, 1000), 'otx': (30, 500),
+LIMITS = {'virustotal': (4, 500), 'vt_url': (4, 500), 'web_risk': (30, 1000), 'otx': (30, 500),
           'abuseipdb': (30, 900), 'urlscan': (10, 100), 'meta_hash': (3, 50), 'meta_url': (3, 50),
           'hybrid_hash': (3, 50)}
 MAX_RESPONSE = 1024 * 1024
@@ -220,6 +221,38 @@ def _lookup(name, value, key, timeout):
         if suspicious > 0:
             return 'context', f'VirusTotal: 0/{total} engines marked malicious, {suspicious}/{total} marked suspicious.', structured
         return 'no_match', f'VirusTotal: 0/{total} security engines flagged this file.', structured
+    if name == 'vt_url':
+        url_id = base64.urlsafe_b64encode(value.encode('utf-8')).decode('ascii').rstrip('=')
+        body = request_json('https://www.virustotal.com/api/v3/urls/' + url_id, {'x-apikey': key}, timeout)
+        attrs = body['data']['attributes']
+        stats = attrs['last_analysis_stats']
+        if not isinstance(stats, dict) or not any(isinstance(v, int) and v > 0 for v in stats.values()):
+            raise ValueError('No analysis available')
+        malicious = stats.get('malicious', 0) if isinstance(stats.get('malicious'), int) else 0
+        suspicious = stats.get('suspicious', 0) if isinstance(stats.get('suspicious'), int) else 0
+        undetected = stats.get('undetected', 0) if isinstance(stats.get('undetected'), int) else 0
+        total = sum(v for v in stats.values() if isinstance(v, int))
+        results = attrs.get('last_analysis_results') if isinstance(attrs.get('last_analysis_results'), dict) else {}
+        flagged_rows, clean_engines = [], []
+        for engine, info in sorted(results.items()):
+            if not isinstance(info, dict):
+                continue
+            eng_name = _safe_label(engine, 32)
+            cat = str(info.get('category') or '').lower()
+            if cat in ('malicious', 'suspicious'):
+                flagged_rows.append({'engine': eng_name, 'result': _safe_label(info.get('result'), 60) or cat.title(), 'category': cat})
+            elif cat in ('undetected', 'harmless') and eng_name:
+                clean_engines.append(eng_name)
+        structured = {
+            'threat_label': '', 'categories': [], 'families': [],
+            'counts': {'malicious': malicious, 'suspicious': suspicious, 'undetected': undetected, 'total': total},
+            'flagged': flagged_rows[:100], 'clean': clean_engines[:100], 'other': [],
+        }
+        if malicious > 0:
+            return 'match', f'VirusTotal: {malicious}/{total} security engines flagged this URL as malicious.', structured
+        if suspicious > 0:
+            return 'context', f'VirusTotal: 0/{total} engines marked malicious, {suspicious}/{total} suspicious.', structured
+        return 'no_match', f'VirusTotal: 0/{total} security engines flagged this URL.', structured
     if name == 'web_risk':
         query = urllib.parse.urlencode([('uri', value), ('threatTypes', 'MALWARE'), ('threatTypes', 'SOCIAL_ENGINEERING'), ('key', key)])
         body = request_json('https://webrisk.googleapis.com/v1/uris:search?' + query, {}, timeout)
@@ -279,11 +312,11 @@ def lookup(name, value, *, consent, store, deadline=None):
         return result(name, 'rate_limited', summary='NexGuard minute budget reached.')
     if store.rate_limit_exceeded('provider_day_' + name, 'global', day, 86400):
         return result(name, 'quota_exhausted', summary='NexGuard daily budget reached.')
-    timeout = min(3.0, max(0, (deadline or time.monotonic() + 3) - time.monotonic()))
+    timeout = min(6.0, max(0, (deadline or time.monotonic() + 6) - time.monotonic()))
     if timeout < 0.1:
         return result(name, 'timed_out', summary='Scan time budget reached.')
     start = time.monotonic()
-    sent = {'virustotal': 'sha256', 'web_risk': 'url', 'otx': 'domain', 'abuseipdb': 'ip', 'urlscan': 'domain',
+    sent = {'virustotal': 'sha256', 'vt_url': 'url', 'web_risk': 'url', 'otx': 'domain', 'abuseipdb': 'ip', 'urlscan': 'domain',
             'meta_hash': 'sha256', 'meta_url': 'url', 'hybrid_hash': 'sha256'}[name]
     try:
         looked = _lookup(name, value, key, timeout)
@@ -297,8 +330,9 @@ def lookup(name, value, *, consent, store, deadline=None):
         store.put_provider_cache(name, 'consented', digest, answer, expires(1800))
         return answer
     except urllib.error.HTTPError as exc:
-        if exc.code == 404 and name in ('virustotal', 'meta_hash'):
-            answer = result(name, 'ok', verdict='no_match', summary='No historical hash report exists.', data_sent=sent)
+        if exc.code == 404 and name in ('virustotal', 'vt_url', 'meta_hash'):
+            summary = 'No historical URL report exists.' if name == 'vt_url' else 'No historical hash report exists.'
+            answer = result(name, 'ok', verdict='no_match', summary=summary, data_sent=sent)
             store.put_provider_cache(name, 'consented', digest, answer, expires(1800))
             return answer
         status = 'rate_limited' if exc.code == 429 else 'failed'
@@ -312,13 +346,13 @@ def lookup(name, value, *, consent, store, deadline=None):
 
 def url_lookups(url, host, *, consent, store):
     from concurrent.futures import ThreadPoolExecutor
-    deadline = time.monotonic() + 6
+    deadline = time.monotonic() + 8
     try:
         ipaddress.ip_address(host)
-        names = [('web_risk', url), ('abuseipdb', host), ('meta_url', url)]
+        names = [('vt_url', url), ('abuseipdb', host), ('meta_url', url)]
     except ValueError:
-        names = [('web_risk', url), ('meta_url', url)]
+        names = [('vt_url', url), ('meta_url', url)]
         if re.fullmatch(r'[a-zA-Z0-9.-]{1,253}', host):
-            names.extend([('otx', host), ('urlscan', host)])
+            names.append(('otx', host))
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         return list(pool.map(lambda pair: lookup(pair[0], pair[1], consent=consent, store=store, deadline=deadline), names))

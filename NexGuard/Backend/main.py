@@ -2250,7 +2250,7 @@ def run_url_pipeline(raw_url, user_id=None, qr_info=None, allow_external_lookups
     r = analyze_url(url, allow_external_lookups=allow_external_lookups, store=db if not stateless else None)  # the link is NEVER visited
     extra = reputation.url_lookups(url, host, consent=allow_external_lookups, store=db)
     r["external_lookups"]["provider_results"].extend(extra)
-    r["extra_engines"] = [{"id": p["provider"], "name": {"web_risk": "Google Web Risk", "otx": "AlienVault OTX", "abuseipdb": "AbuseIPDB", "urlscan": "urlscan historical search", "meta_url": "MetaDefender URL lookup"}[p["provider"]],
+    r["extra_engines"] = [{"id": p["provider"], "name": {"vt_url": "VirusTotal online check", "web_risk": "Google Web Risk", "otx": "AlienVault OTX", "abuseipdb": "AbuseIPDB", "urlscan": "urlscan historical search", "meta_url": "MetaDefender URL lookup"}[p["provider"]],
                          "scope": "external", "status": "warning_found" if p["verdict"] == "match" else "completed" if p["status"] == "ok" else "not_run" if p["status"] == "skipped_no_consent" else "unavailable" if p["status"] == "not_configured" else p["status"],
                          "detail": p["summary"]} for p in extra]
     for p in extra:

@@ -1304,7 +1304,7 @@ function renderWhatWeFoundHTML(ind, isPartial, hasHeadlineFindings) {
 // VirusTotal-style vendor analysis breakdown (only renders real provider-returned data).
 function renderVendorAnalysisHTML(externalLookups) {
   const providers = Array.isArray(externalLookups?.provider_results) ? externalLookups.provider_results : [];
-  const labelFor = { virustotal: 'VirusTotal', meta_hash: 'MetaDefender' };
+  const labelFor = { virustotal: 'VirusTotal', vt_url: 'VirusTotal', meta_hash: 'MetaDefender' };
   const rich = providers.filter(p => p && p.status === 'ok' && p.details && ((p.details.flagged || []).length > 0 || (p.details.clean || []).length > 0 || (p.details.threat_label || '').length > 0));
   if (!rich.length) return '';
   return rich.map(p => {
@@ -1386,7 +1386,8 @@ function renderRiskAndCoverageHTML(risk, score, coverage, isPartial) {
   const circ = 2 * Math.PI * r;
   const riskOffset = hasScore ? circ * (1 - clamped / 100) : circ;
 
-  const engines = Array.isArray(coverage?.engines) ? coverage.engines : [];
+  const hiddenChecks = new Set(['phishtank', 'urlscan', 'safe_browsing', 'web_risk']);
+  const engines = (Array.isArray(coverage?.engines) ? coverage.engines : []).filter(e => !hiddenChecks.has(e?.id));
   const total = engines.length || (Number.isFinite(coverage?.total) ? coverage.total : 0);
   const completed = engines.length
     ? engines.filter(e => CHECK_STATE_SIMPLE[e.status] === 'checked').length
@@ -1451,7 +1452,8 @@ function clearCheckReason(engine) {
 
 function renderChecksWeRanHTML(coverage, externalLookups) {
   if (!coverage || !Array.isArray(coverage.engines) || !coverage.engines.length) return '';
-  const rows = coverage.engines.map(e => {
+  const hiddenChecks = new Set(['phishtank', 'urlscan', 'safe_browsing', 'web_risk']);
+  const rows = coverage.engines.filter(e => !hiddenChecks.has(e?.id)).map(e => {
     const state = CHECK_STATE_SIMPLE[e.status] || 'skipped';
     return { name: e.name, state, reason: clearCheckReason(e) };
   });

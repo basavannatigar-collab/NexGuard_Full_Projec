@@ -1102,6 +1102,7 @@ function engineScopeLabel(engine) {
 const PLAIN_WORD_SWAPS = [
   [/\bRDAP\b(?:\s*\(domain age\))?/gi, 'domain age check'],
   [/\bGSB\b/gi, 'Google Safe Browsing'],
+  [/\bheuristics?\s+checks\b/gi, 'automatic checks'],
   [/\bheuristics?\b/gi, 'automatic checks'],
   [/\bpipeline\b/gi, 'process'],
   [/\bproviders?\b/gi, 'services'],

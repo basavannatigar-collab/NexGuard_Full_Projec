@@ -254,18 +254,8 @@ const heroVisual = (() => {
       const y = cy - u * .45 + k * u * .1, l = u * (.1 + .16 * Math.abs(Math.sin(t * 1.6 + k * .9)));
       ctx.globalAlpha = .42; ctx.beginPath(); ctx.moveTo(cx - u * .62 - l, y); ctx.lineTo(cx - u * .62, y); ctx.stroke();
     }
-    // shield
-    const s = u * .8 / 122, fy = Math.sin(t * 1.1) * 4, intro = Math.min(1, (performance.now() - introAt) / 1400);
-    ctx.save(); ctx.translate(cx, cy + fy); ctx.scale(s, s); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-    ctx.globalAlpha = 1; ctx.fillStyle = `rgba(${canvasPalette.accentRgb},.08)`; ctx.fill(shield);
-    ctx.save(); ctx.clip(shield); const sy = -66 + ((t % 3.2) / 3.2) * 136;
-    const g = ctx.createLinearGradient(0, sy - 18, 0, sy + 18); g.addColorStop(0, `rgba(${canvasPalette.accentRgb},0)`); g.addColorStop(.5, `rgba(${canvasPalette.accentRgb},.24)`); g.addColorStop(1, `rgba(${canvasPalette.accentRgb},0)`);
-    ctx.fillStyle = g; ctx.fillRect(-50, sy - 18, 100, 36); ctx.restore();
-    ctx.strokeStyle = canvasPalette.accent; ctx.lineWidth = 16 / s; ctx.globalAlpha = .06 + .03 * Math.sin(t * 2); ctx.stroke(shield);
-    ctx.lineWidth = 6 / s; ctx.globalAlpha = .24; ctx.stroke(shield);
-    ctx.lineWidth = 2.8 / s; ctx.globalAlpha = .88; ctx.strokeStyle = '#6FE7B4'; ctx.stroke(shield);
-    ctx.lineWidth = 6 / s; ctx.globalAlpha = .95; ctx.setLineDash([90 * intro, 100]); ctx.strokeStyle = '#9BFFD0'; ctx.stroke(tick); ctx.setLineDash([]);
-    ctx.restore(); ctx.globalAlpha = 1;
+    // Centerpiece shield is now rendered by the crisp layered SVG inside .orbit-ring-wrap.
+    ctx.globalAlpha = 1;
   }
   function frame(now) { if (!running) return; draw((now - t0) / 1000); raf = requestAnimationFrame(frame); }
   new ResizeObserver(() => { if (running && size()) { if (reduceMotion()) draw(2); } }).observe(cv.parentElement);
@@ -346,12 +336,12 @@ $('#themeButton').addEventListener('click', () => {
 });
 
 try {
-  if (sessionStorage.getItem('nexguard-theme') === 'light') {
-    document.body.classList.add('theme-light');
-    $('#themeButton').textContent = '☾';
-    $('#themeButton').setAttribute('aria-label', 'Switch to dark theme');
-    $('meta[name="theme-color"]').setAttribute('content', getComputedStyle(document.body).getPropertyValue('--bg').trim());
-  }
+  const savedTheme = sessionStorage.getItem('nexguard-theme');
+  const useLight = savedTheme !== 'dark';
+  document.body.classList.toggle('theme-light', useLight);
+  $('#themeButton').textContent = useLight ? '☾' : '☼';
+  $('#themeButton').setAttribute('aria-label', useLight ? 'Switch to dark theme' : 'Switch to light theme');
+  $('meta[name="theme-color"]').setAttribute('content', getComputedStyle(document.body).getPropertyValue('--bg').trim());
 } catch { /* storage may be unavailable in private browsing */ }
 
 // Scroll reveal: only elements entering the viewport animate; the first group staggers.
@@ -1350,9 +1340,21 @@ function renderVendorAnalysisHTML(externalLookups) {
   }).join('');
 }
 
-// 5: "What you should do" — 2–3 clear actions.
+// 5: "What you should do" — 2–3 clear actions (strips any leaked developer/setup strings).
+function sanitizeUserAction(text) {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  if (/update_feeds|\.py\b|API_KEY|Backend\/|feeds\/|credentials|GSB_|PHISHTANK_/i.test(s)) {
+    return "We couldn't check this against an extra threat list — the risk level above already reflects everything we were able to check.";
+  }
+  return plainLanguage(s);
+}
 function renderWhatToDoHTML(nextActions) {
-  const actions = (nextActions || []).slice(0, 3);
+  const seen = new Set();
+  const actions = (nextActions || [])
+    .map(sanitizeUserAction)
+    .filter(a => a && !seen.has(a) && seen.add(a))
+    .slice(0, 3);
   if (!actions.length) return '';
   return `<div class="result-block"><h3 class="rp-sub">What you should do</h3><ul class="do-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul></div>`;
 }
@@ -1437,12 +1439,12 @@ function clearCheckReason(engine) {
     if (/already reported a threat/i.test(raw)) return 'Skipped because another service already flagged this file as harmful.';
     return 'Not requested.';
   }
-  if (status === 'timed_out') return 'Timed out.';
-  if (status === 'failed') return 'Failed.';
+  if (status === 'timed_out' || status === 'failed') {
+    return "This check didn't respond in time — it's not included in the risk score above.";
+  }
   if (status === 'unavailable') {
-    if (/not configured|api key|missing/i.test(raw)) return 'Service not configured.';
     if (/raw ip/i.test(raw)) return 'Not applicable to raw IP addresses.';
-    return 'Service unavailable.';
+    return 'Not available in this demo.';
   }
   return plainLanguage(raw);
 }
@@ -1470,6 +1472,9 @@ function renderChecksWeRanHTML(coverage, externalLookups) {
 
 function renderResult(kind, d) {
   const el = $(RESULT_EL[kind] || RESULT_EL.FILE), v = resultView(d);
+  if (kind === 'QR' && $('#qrLinkBadge')) {
+    $('#qrLinkBadge').hidden = d.qr_info?.content_type !== 'url';
+  }
   const missingSource = d.status === 'inconclusive' ? (d.note || (kind === 'URL' ? 'We did not have everything needed to fully check this link.' : 'No malware check could be completed.')) : '';
   const score = Number.isFinite(d.risk_score) ? Math.max(0, Math.min(100, Math.round(d.risk_score))) : null;
   const ind = (d.indicators || []).map(i => ({ severity: String(i.severity || '').toLowerCase(), title: i.title || 'Finding', evidence: i.evidence || i.explanation || '', source: i.source || '' }));
@@ -1497,7 +1502,7 @@ function renderResult(kind, d) {
     ${renderQrPreviewHTML(d.qr_info)}
 
     <div class="verdict-block">
-      <div class="scan-complete-chip" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13"><path d="M3 8.5 6.4 12 13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Scan complete</div>
+      <div class="scan-complete-chip">Scan complete</div>
       <span class="rp-pill ${pillClass}">${escapeHTML(v.risk === 'UNDETERMINED' ? 'UNDETERMINED' : (partialLow ? `${v.risk} (PARTIAL)` : v.risk))}</span>
       <h2 class="verdict-headline">${escapeHTML(headline)}</h2>
       <p class="verdict-sub">${escapeHTML(sub)}</p>

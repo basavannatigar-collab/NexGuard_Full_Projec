@@ -1686,39 +1686,30 @@ def _inconclusive_details(kind, errors, engines, url_result=None):
         if ext_timed_out and src.get("blocklist") != "completed":
             return (
                 "ENGINE_TIMEOUT",
-                f"{', '.join(ext_timed_out)} timed out and the local threat feed is unavailable.",
+                "Some extra threat lists did not respond in time.",
                 [
-                    "Run feeds/update_feeds.py to enable fast offline threat-feed checks.",
+                    "We couldn't check this against an extra threat list — the risk level above already reflects everything we were able to check.",
                     "Try scanning the link again in a few moments.",
-                    "Do not open or enter credentials on this link until a threat feed completes.",
+                    "Do not open or enter passwords on this link until more checks complete.",
                 ],
             )
         if ext_failed and src.get("blocklist") != "completed":
             return (
                 "SCAN_ENGINE_ERROR",
-                f"{', '.join(ext_failed)} failed or rate-limited and the local threat feed is unavailable.",
+                "Some extra threat lists were temporarily unavailable.",
                 [
-                    "Run feeds/update_feeds.py to enable fast offline threat-feed checks.",
-                    "Wait briefly and retry, or check provider credentials and rate limits.",
-                    "Do not open or enter credentials on this link until a threat feed completes.",
+                    "We couldn't check this against an extra threat list — the risk level above already reflects everything we were able to check.",
+                    "Wait briefly and try scanning again.",
+                    "Do not open or enter passwords on this link until more checks complete.",
                 ],
             )
-        missing = []
-        sources = url_analyzer.sources()
-        if not sources["blocklist"]:
-            missing.append("threat list (run feeds/update_feeds.py)")
-        if not sources["safe_browsing"]:
-            missing.append("Google Safe Browsing API key")
-        if not sources.get("phishtank"):
-            missing.append("PhishTank API key")
-        note = "Missing: " + (" and ".join(missing) if missing else "a successful URL reputation check") + "."
+        note = "Some extra online threat lists were not available for this scan."
         return (
             "MISSING_THREAT_FEED",
             note,
             [
-                "Run Backend/feeds/update_feeds.py to download the local phishing and malware blocklist.",
-                "Optionally configure GSB_API_KEY for Google Safe Browsing lookups.",
-                "Do not visit or trust this URL based on heuristic checks alone.",
+                "We couldn't check this against an extra threat list — the risk level above already reflects everything we were able to check.",
+                "Do not visit or trust this URL based on limited checks alone.",
             ],
         )
 
@@ -1838,23 +1829,23 @@ def run_engines(path, name, sha, kind):
     engines = [
         {
             "id": "file_structure",
-            "name": "File Structure & Hash",
+            "name": "File Structure & Fingerprint",
             "scope": "local",
             "status": "warning_found" if file_struct_warn else "completed",
             "detail": "Flagged extension mismatch or disguised file header." if file_struct_warn
-            else "Checked SHA-256 fingerprint, magic bytes, and double extensions.",
+            else "Checked file fingerprint, file header, and disguised extensions.",
         },
         {
             "id": "yara",
-            "name": "YARA Pattern Rules",
+            "name": "Pattern Check",
             "scope": "local",
             "status": yara_status,
             "detail": yar.get("error") or (
-                "Native YARA is disabled on hosted deployments." if HOSTED_RUNTIME and yara_status == "unavailable" else
-                "Skipped because bounded archive safety limits were exceeded." if yara_status == "not_run"
-                else ("Matched custom YARA pattern rule(s)." if yara_status == "warning_found"
-                      else ("Ran the configured custom YARA rules; this limited ruleset cannot prove a file is safe." if yar.get("ran")
-                            else "YARA rules are unavailable."))
+                "Not available on this hosted setup." if HOSTED_RUNTIME and yara_status == "unavailable" else
+                "Skipped because archive safety limits were exceeded." if yara_status == "not_run"
+                else ("Matched suspicious pattern(s) in the file." if yara_status == "warning_found"
+                      else ("Checked for suspicious patterns in the file. This is one signal among several — it can't prove a file is safe on its own." if yar.get("ran")
+                            else "Pattern check is unavailable right now."))
             ),
         },
     ]
@@ -1870,7 +1861,7 @@ def run_engines(path, name, sha, kind):
     if archive_info.get("status", "not_applicable") != "not_applicable":
         engines.append({
             "id": "archive_inspection",
-            "name": "Bounded Archive Inspection",
+            "name": "Archive Inspection",
             "scope": "local",
             "status": archive_info["status"],
             "detail": archive_info["detail"],
@@ -2061,17 +2052,17 @@ def scan_upload(kind):
             mh = f_mh.result()
             hybrid = f_ha.result()
         external_hash["provider_results"].extend([vt, mh, hybrid])
-        engines.append({"id": "hybrid_hash", "name": "Hybrid Analysis historical hash search", "scope": "external",
+        engines.append({"id": "hybrid_hash", "name": "Hybrid Analysis online check", "scope": "external",
                         "status": "warning_found" if hybrid["verdict"] in ("match", "context") else "completed" if hybrid["status"] == "ok" else "not_run" if hybrid["status"] in ("skipped_no_consent", "not_run") else "unavailable" if hybrid["status"] == "not_configured" else hybrid["status"],
                         "detail": hybrid["summary"]})
         if hybrid["verdict"] == "match":
             indicators.append({"type": "known_malware_hash", "severity": "high", "title": "Hybrid Analysis historical report indicates malware", "evidence": hybrid["summary"], "source": "Hybrid Analysis"})
-        engines.append({"id": "meta_hash", "name": "MetaDefender hash lookup", "scope": "external",
+        engines.append({"id": "meta_hash", "name": "MetaDefender online check", "scope": "external",
                         "status": "warning_found" if mh["verdict"] in ("match", "context") else "completed" if mh["status"] == "ok" else "not_run" if mh["status"] == "skipped_no_consent" else "unavailable" if mh["status"] == "not_configured" else mh["status"],
                         "detail": mh["summary"]})
         if mh["verdict"] == "match":
             indicators.append({"type": "known_malware_hash", "severity": "high", "title": "MetaDefender hash report reports a threat", "evidence": mh["summary"], "source": "MetaDefender Cloud"})
-        engines.append({"id": "virustotal", "name": "VirusTotal hash lookup", "scope": "external",
+        engines.append({"id": "virustotal", "name": "VirusTotal online check", "scope": "external",
                         "status": "warning_found" if vt["verdict"] in ("match", "context") else "completed" if vt["status"] == "ok" else "not_run" if vt["status"] == "skipped_no_consent" else "unavailable" if vt["status"] == "not_configured" else vt["status"],
                         "detail": vt["summary"]})
         if vt["verdict"] == "match":

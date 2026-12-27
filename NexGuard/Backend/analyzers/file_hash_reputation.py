@@ -112,9 +112,9 @@ def lookup_sha256(hash_value, consent=False, store=None):
                 details[provider] = f"{provider} returned an invalid or failed response."
 
     engines = [
-        {"id": "circl_hashlookup", "name": "CIRCL hashlookup", "scope": "external",
+        {"id": "circl_hashlookup", "name": "CIRCL online check", "scope": "external",
          "status": statuses["circl_hashlookup"], "detail": details["circl_hashlookup"]},
-        {"id": "malwarebazaar", "name": "MalwareBazaar hash reputation", "scope": "external",
+        {"id": "malwarebazaar", "name": "MalwareBazaar online check", "scope": "external",
          "status": statuses["malwarebazaar"], "detail": details["malwarebazaar"]},
     ]
     indicators = []

@@ -1140,6 +1140,43 @@ body.theme-light .ng-loader-ring { border-color: rgba(20, 154, 102, 0.28); }
 body.theme-light .ng-loader-ring-b { border-color: rgba(20, 154, 102, 0.45); }
 body.theme-light .ng-loader-sweep { border-top-color: #149A66; border-right-color: rgba(20, 154, 102, 0.5); }
 body.theme-light .ng-loader-orb { color: #149A66; }
+/* Light-theme startup splash loader (.app-loader) */
+body.theme-light .app-loader {
+  background-color: #F4F8F5;
+  background-image:
+    radial-gradient(circle at 24% 28%, rgba(20, 154, 102, .08), transparent 42%),
+    radial-gradient(circle at 78% 76%, rgba(217, 59, 75, .05), transparent 40%);
+}
+body.theme-light .app-loader strong { color: #0B1512; }
+body.theme-light .app-loader strong span { color: #D93B4B; }
+body.theme-light .app-loader-sub { color: #33443D; }
+body.theme-light .app-loader-emblem {
+  background: radial-gradient(circle, rgba(20, 154, 102, .10) 0%, rgba(255, 255, 255, .92) 68%, transparent 100%);
+  box-shadow: 0 12px 32px rgba(11, 21, 18, .08), inset 0 0 18px rgba(20, 154, 102, .10);
+}
+body.theme-light .app-loader-sweep {
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(14, 124, 134, .18) 160deg, #0E7C86 270deg, #149A66 340deg, transparent 360deg);
+}
+body.theme-light .app-loader-orbit { border-color: rgba(20, 154, 102, .35); }
+body.theme-light .app-loader-orbit i { background: #149A66; box-shadow: 0 0 8px rgba(20, 154, 102, .45); }
+body.theme-light .app-loader-orbit i:nth-child(2),
+body.theme-light .app-loader-orbit i:nth-child(3) { background: #0E7C86; box-shadow: 0 0 6px rgba(14, 124, 134, .4); }
+body.theme-light .app-loader-core {
+  background: #FFFFFF;
+  border-color: rgba(11, 21, 18, .12);
+  box-shadow: 0 8px 20px rgba(11, 21, 18, .10), inset 0 1px 0 rgba(255, 255, 255, .95);
+  color: #149A66;
+}
+body.theme-light .app-loader-shield { filter: none; }
+body.theme-light .app-loader-shield .shield-outline { stroke: #149A66; }
+body.theme-light .app-loader-shield .shield-check { stroke: #1F7A4D; }
+body.theme-light .app-loader-bar {
+  background: rgba(11, 21, 18, .12);
+  box-shadow: none;
+}
+body.theme-light .app-loader-bar i {
+  background: linear-gradient(90deg, #149A66, #0E7C86);
+}
 @media (prefers-reduced-motion: reduce) {
   .ng-loader-ring-b, .ng-loader-sweep, .ng-loader-bar span, .ng-loader-step i,
   .result-panel.scan-just-finished, .result-panel.scan-just-finished .scan-complete-chip, .result-panel.scan-just-finished .found-list li { animation: none !important; }

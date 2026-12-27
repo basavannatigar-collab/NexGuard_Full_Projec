@@ -180,9 +180,9 @@ const heroVisual = (() => {
   const cv = $('#heroCanvas'), ctx = cv.getContext('2d');
   let w = 0, h = 0, cx = 0, cy = 0, u = 1, nodes = [], pulses = [], edges = [], raf = 0, running = false, t0 = 0, introAt = 0;
   let canvasPalette = {
-    muted: '#9aa4ba', mutedRgb: '154, 164, 186',
-    accent: '#22c55e', accentRgb: '34, 197, 94',
-    info: '#7dd3fc', infoRgb: '125, 211, 252'
+    muted: 'rgba(160, 220, 195, 0.30)', mutedRgb: '160, 220, 195',
+    accent: '#58E6A3', accentRgb: '88, 230, 163',
+    info: '#6FE7B4', infoRgb: '111, 231, 180'
   };
   function refreshCanvasPalette() {
     const css = getComputedStyle(document.body);
@@ -226,9 +226,9 @@ const heroVisual = (() => {
       const dx = pos[i][0] - pos[k][0], dy = pos[i][1] - pos[k][1], d = Math.hypot(dx, dy);
       if (d < link) { edges.push([i, k]); buckets[Math.min(2, Math.floor((1 - d / link) * 3))].push([i, k]); }
     }
-    ctx.lineWidth = 1; ctx.strokeStyle = canvasPalette.muted;
-    [.08, .14, .22].forEach((al, bi) => { ctx.globalAlpha = al; ctx.beginPath(); buckets[bi].forEach(([i, k]) => { ctx.moveTo(pos[i][0], pos[i][1]); ctx.lineTo(pos[k][0], pos[k][1]); }); ctx.stroke(); });
-    ctx.fillStyle = canvasPalette.muted;
+    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(160, 220, 195, 0.08)';
+    [.45, .75, 1.0].forEach((al, bi) => { ctx.globalAlpha = al; ctx.beginPath(); buckets[bi].forEach(([i, k]) => { ctx.moveTo(pos[i][0], pos[i][1]); ctx.lineTo(pos[k][0], pos[k][1]); }); ctx.stroke(); });
+    ctx.fillStyle = 'rgba(244, 251, 247, 0.30)';
     nodes.forEach((n, i) => {
       ctx.globalAlpha = n.r ? 1 : .8; ctx.beginPath(); ctx.arc(pos[i][0], pos[i][1], n.r ? 3 : 2, 0, 6.283); ctx.fill();
       if (n.r) { ctx.globalAlpha = .35 + .25 * Math.sin(t * 2 + n.p); ctx.beginPath(); ctx.arc(pos[i][0], pos[i][1], 6 + 2 * Math.sin(t * 2 + n.p), 0, 6.283); ctx.stroke(); }
@@ -263,8 +263,8 @@ const heroVisual = (() => {
     ctx.fillStyle = g; ctx.fillRect(-50, sy - 18, 100, 36); ctx.restore();
     ctx.strokeStyle = canvasPalette.accent; ctx.lineWidth = 16 / s; ctx.globalAlpha = .06 + .03 * Math.sin(t * 2); ctx.stroke(shield);
     ctx.lineWidth = 6 / s; ctx.globalAlpha = .24; ctx.stroke(shield);
-    ctx.lineWidth = 2.8 / s; ctx.globalAlpha = .88; ctx.strokeStyle = canvasPalette.info; ctx.stroke(shield);
-    ctx.lineWidth = 6 / s; ctx.globalAlpha = .9; ctx.setLineDash([90 * intro, 100]); ctx.strokeStyle = canvasPalette.accent; ctx.stroke(tick); ctx.setLineDash([]);
+    ctx.lineWidth = 2.8 / s; ctx.globalAlpha = .88; ctx.strokeStyle = '#6FE7B4'; ctx.stroke(shield);
+    ctx.lineWidth = 6 / s; ctx.globalAlpha = .95; ctx.setLineDash([90 * intro, 100]); ctx.strokeStyle = '#9BFFD0'; ctx.stroke(tick); ctx.setLineDash([]);
     ctx.restore(); ctx.globalAlpha = 1;
   }
   function frame(now) { if (!running) return; draw((now - t0) / 1000); raf = requestAnimationFrame(frame); }
@@ -279,7 +279,11 @@ const heroVisual = (() => {
     stop() { running = false; cancelAnimationFrame(raf); }
   };
 })();
-document.addEventListener('visibilitychange', () => { if (document.hidden) heroVisual.stop(); else if (state.route === 'home') heroVisual.start(); });
+document.addEventListener('visibilitychange', () => {
+  document.body.classList.toggle('tab-hidden', document.hidden);
+  if (document.hidden) heroVisual.stop();
+  else if (state.route === 'home') heroVisual.start();
+});
 
 window.addEventListener('hashchange', syncRouteFromLocation);
 window.addEventListener('popstate', syncRouteFromLocation);

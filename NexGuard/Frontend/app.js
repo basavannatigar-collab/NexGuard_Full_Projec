@@ -2022,6 +2022,13 @@ $('#clearHistoryButton').addEventListener('click', async () => {
 $('#supportForm').addEventListener('submit', async event => {
   event.preventDefault();
   setFormNotice('#supportNotice', '');
+  if (!state.user) {
+    const msg = 'Please log in or create an account to send a support request.';
+    setFormError('#supportError', msg);
+    toast(msg);
+    $('#accountNavButton')?.click();
+    return;
+  }
   if (!capabilities.support) {
     setFormError('#supportError', 'Sending support messages is turned off on this preview.');
     return;
@@ -2290,9 +2297,11 @@ function populateComplaintScanOptions() {
   sel.replaceChildren();
   const base = document.createElement('option');
   base.value = '';
-  base.textContent = 'None (user claims only — no NexGuard scan linked)';
-  sel.appendChild(base);
   const owned = state.user ? state.history.filter(item => item.scanId) : [];
+  base.textContent = !state.user
+    ? 'Sign in to attach a saved scan'
+    : (owned.length ? 'None (user claims only — no NexGuard scan linked)' : 'No saved scans yet — run a scan first to attach one');
+  sel.appendChild(base);
   owned.forEach(item => {
     const opt = document.createElement('option');
     opt.value = item.scanId;
@@ -2300,11 +2309,11 @@ function populateComplaintScanOptions() {
     sel.appendChild(opt);
   });
   if (owned.some(item => item.scanId === prev)) sel.value = prev;
-  sel.disabled = !state.user || !owned.length;
+  sel.disabled = false;
   if (hint) {
     hint.textContent = state.user
-      ? (owned.length ? 'Selecting a scan adds verified NexGuard findings in Section 2 separately from your claims.' : 'No saved scans on your account yet. Run a scan first or submit user claims only.')
-      : 'Sign in with saved scan history to link verified NexGuard findings, or continue as a guest with user claims only.';
+      ? (owned.length ? 'Selecting a scan adds verified NexGuard findings in Section 2 separately from your claims.' : 'No saved scans on your account yet. Run a scan first if you want to attach one.')
+      : 'Please log in or create an account to submit a report and attach a saved scan.';
   }
 }
 function populateSupportScanOptions() {
@@ -2314,8 +2323,12 @@ function populateSupportScanOptions() {
   const prev = sel.value;
   sel.replaceChildren();
   const none = document.createElement('option');
-  none.value = ''; none.textContent = 'No scan attached'; sel.appendChild(none);
+  none.value = '';
   const owned = state.user ? state.history.filter(item => item.scanId) : [];
+  none.textContent = !state.user
+    ? 'Sign in to attach a saved scan'
+    : (owned.length ? 'No scan attached' : 'No saved scans yet — run a scan first to attach one');
+  sel.appendChild(none);
   owned.forEach(item => {
     const option = document.createElement('option');
     option.value = item.scanId;
@@ -2323,10 +2336,10 @@ function populateSupportScanOptions() {
     sel.appendChild(option);
   });
   if (owned.some(item => item.scanId === prev)) sel.value = prev;
-  sel.disabled = !state.user || !owned.length;
+  sel.disabled = false;
   if (hint) hint.textContent = state.user
-    ? (owned.length ? 'The selected scan ID, target type, recorded verdict, and risk level will be included with your message.' : 'No saved scans yet. Your support message can still be sent without an attachment.')
-    : 'Sign in with saved scan history to attach a scan; you can still send this message without one.';
+    ? (owned.length ? 'The selected scan ID, target type, recorded verdict, and risk level will be included with your message.' : 'No saved scans yet. Run a scan first if you want to attach one.')
+    : 'Please log in or create an account to send a support message or attach a saved scan.';
 }
 $('#supportLinkedScan')?.addEventListener('change', event => {
   const selected = state.history.find(item => item.scanId === event.currentTarget.value);
@@ -2521,6 +2534,13 @@ function showComplaintReview(payload) {
   });
   $('#complaintSaveButton', el)?.addEventListener('click', async () => {
     if (!pendingComplaintPayload) return;
+    if (!state.user) {
+      const msg = 'Please log in or create an account to submit a report.';
+      setFormError('#complaintReviewError', msg);
+      toast(msg);
+      $('#accountNavButton')?.click();
+      return;
+    }
     const editedDraft = $('#complaintPreviewDraft', el).value;
     if (editedDraft.length > 12000) {
       setFormError('#complaintReviewError', 'Keep the edited draft under 12,000 characters.');
@@ -2609,6 +2629,13 @@ $('#complaintCategory')?.addEventListener('change', updateComplaintCategoryPromp
 
 $('#complaintForm').addEventListener('submit', event => {
   event.preventDefault();
+  if (!state.user) {
+    const msg = 'Please log in or create an account to submit a report.';
+    setFormError('#complaintError', msg);
+    toast(msg);
+    $('#accountNavButton')?.click();
+    return;
+  }
   const form = event.currentTarget;
   if (!form.reportValidity()) return;
   setFormError('#complaintError', '');

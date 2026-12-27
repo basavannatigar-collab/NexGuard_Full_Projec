@@ -30,13 +30,13 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=20261227-splash">
-  <link rel="stylesheet" href="fx.css?v=20261227-splash">
+  <link rel="stylesheet" href="style.css?v=20261227-authgate">
+  <link rel="stylesheet" href="fx.css?v=20261227-authgate">
   <script src="config.js"></script>
-  <script src="fx.js?v=20261227-splash" defer></script>
+  <script src="fx.js?v=20261227-authgate" defer></script>
   <script src="vendor/jsQR.js" defer></script>
   <script src="qr-decoder.js" defer></script>
-  <script src="app.js?v=20261227-splash" defer></script>
+  <script src="app.js?v=20261227-authgate" defer></script>
 </head>
 
 <body class="theme-light">
@@ -995,8 +995,8 @@
               <select class="text-input" id="complaintLinkedScan" name="scan_id">
                 <option value="">None (user claims only — no NexGuard scan linked)</option>
               </select>
-              <p class="fine-print" id="complaintLinkedScanHint">Sign in with saved scan history to include verified
-                NexGuard scan findings separately from your statements.</p>
+              <p class="fine-print" id="complaintLinkedScanHint">Please log in or create an account to submit a report
+                and attach a saved scan.</p>
               <label class="field-label" id="complaintEvidenceLabel" for="complaintEvidence">Local evidence notes you
                 have saved (optional,
                 text-only)</label>
@@ -1087,7 +1087,8 @@
               <select class="text-input" id="supportLinkedScan" name="scan_id">
                 <option value="">No scan attached</option>
               </select>
-              <p class="fine-print" id="supportLinkedScanHint">Sign in and save a scan to attach verified scan details.</p>
+              <p class="fine-print" id="supportLinkedScanHint">Please log in or create an account to send a support
+                message or attach a saved scan.</p>
               <label class="field-label" for="supportMessage">Message</label><textarea
                 class="text-input message-input" id="supportMessage" name="message" minlength="10" maxlength="1500"
                 required placeholder="Describe the issue in simple words..."></textarea>

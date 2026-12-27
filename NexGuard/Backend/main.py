@@ -896,6 +896,14 @@ def login():
 
 @app.post("/api/support")
 def support():
+    user_id = session.get("user_id")
+    if not user_id:
+        return err(
+            "Please log in or create an account to send a support request.",
+            401,
+            error_code="AUTH_REQUIRED",
+            next_action="Sign in first, then send your message.",
+        )
     if DISABLE_COMPLAINTS_STORAGE:
         return err("Support message persistence is disabled in this environment.", 503, error_code="PERSISTENCE_UNAVAILABLE")
     data, body_err = _read_bounded_json(16 * 1024, "SUPPORT_TOO_LARGE", "INVALID_SUPPORT", "Invalid support request.")
@@ -934,9 +942,9 @@ def support():
         return err("Choose a valid saved scan or leave it unattached.", 400, error_code="INVALID_SUPPORT_SCAN")
     scan_facts = None
     if scan_id:
-        scan_facts = _build_scan_facts(scan_id, session.get("user_id"))
+        scan_facts = _build_scan_facts(scan_id, user_id)
         if not scan_facts:
-            return err("The selected scan is not available in your account. Sign in to attach a saved scan.", 404,
+            return err("The selected scan is not available in your account.", 404,
                        error_code="SUPPORT_SCAN_NOT_FOUND")
     message_id = db.add_support_message(name, email, topic, message,
                                         scan_facts["scan_id"] if scan_facts else None, scan_facts)
@@ -1275,6 +1283,14 @@ def _opt_str(data, key):
 
 @app.post("/api/complaints")
 def create_complaint():
+    user_id = session.get("user_id")
+    if not user_id:
+        return err(
+            "Please log in or create an account to submit a report.",
+            401,
+            error_code="AUTH_REQUIRED",
+            next_action="Sign in first, then submit your report.",
+        )
     if DISABLE_COMPLAINTS_STORAGE:
         return err(
             "Server-side complaint saving is disabled in this environment because no durable database is configured.",
@@ -1344,7 +1360,6 @@ def create_complaint():
         return err("Enter a valid contact email or leave it blank.", 400, error_code="INVALID_COMPLAINT_EMAIL")
     if not consent:
         return err("Confirm that you understand how this report is handled.", 400, error_code="COMPLAINT_CONSENT_REQUIRED")
-    user_id = session.get("user_id")
     scan_facts = None
     if scan_id:
         if len(scan_id) <= 32:

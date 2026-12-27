@@ -1132,6 +1132,14 @@ body.theme-light .vendor-dot-bad { border-color: #C8373D; color: #C8373D; }
 .vendor-count.is-clean { background: var(--mint-soft); color: var(--mint); border-color: rgba(88, 230, 163, 0.32); }
 .vendor-dot-ok { border-color: var(--mint); color: var(--mint); }
 body.theme-light .btn-primary { color: #FFFFFF; background: linear-gradient(135deg, #149A66, #0F7F53); }
+/* Light-theme scan loader visibility (track, step chips, orb rings, sweep) */
+body.theme-light .ng-loader-bar { background: rgba(11, 21, 18, 0.12); }
+body.theme-light .ng-loader-bar span { background: linear-gradient(90deg, transparent, #149A66, #0E7C86, transparent); }
+body.theme-light .ng-loader-step { background: rgba(11, 21, 18, 0.05); border-color: rgba(11, 21, 18, 0.14); color: #33443D; }
+body.theme-light .ng-loader-ring { border-color: rgba(20, 154, 102, 0.28); }
+body.theme-light .ng-loader-ring-b { border-color: rgba(20, 154, 102, 0.45); }
+body.theme-light .ng-loader-sweep { border-top-color: #149A66; border-right-color: rgba(20, 154, 102, 0.5); }
+body.theme-light .ng-loader-orb { color: #149A66; }
 @media (prefers-reduced-motion: reduce) {
   .ng-loader-ring-b, .ng-loader-sweep, .ng-loader-bar span, .ng-loader-step i,
   .result-panel.scan-just-finished, .result-panel.scan-just-finished .scan-complete-chip, .result-panel.scan-just-finished .found-list li { animation: none !important; }
